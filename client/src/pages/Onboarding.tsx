@@ -250,7 +250,6 @@ export default function Onboarding() {
                     <th className="text-left px-4 py-2.5 font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Month</th>
                     <th className="text-center px-3 py-2.5 font-semibold text-gray-500 uppercase tracking-wider text-[10px] border-l border-gray-200">Total</th>
                     <th className="text-center px-3 py-2.5 font-semibold text-pink-500 uppercase tracking-wider text-[10px] border-l border-gray-200 bg-pink-50/40">Suzie</th>
-                    <th className="text-center px-3 py-2.5 font-semibold text-sky-500 uppercase tracking-wider text-[10px] border-l border-gray-200 bg-sky-50/40">Alix</th>
                     {LEAD_SOURCES.map(ls => (
                       <th key={ls.key} className="text-center px-3 py-2.5 font-semibold text-gray-500 uppercase tracking-wider text-[10px] border-l border-gray-200">{ls.label}</th>
                     ))}
@@ -266,7 +265,6 @@ export default function Onboarding() {
                         <td className="px-4 py-2 font-semibold text-gray-800">{MONTH_NAMES[mi]} {y}</td>
                         <td className="text-center px-3 py-2 font-bold text-gray-900 text-sm border-l border-gray-100">{row.total}</td>
                         <td className="text-center px-3 py-2 font-semibold text-pink-600 border-l border-gray-100 bg-pink-50/20">{row.bySeller?.Suzie || "—"}</td>
-                        <td className="text-center px-3 py-2 font-semibold text-sky-600 border-l border-gray-100 bg-sky-50/20">{row.bySeller?.Alix || "—"}</td>
                         {LEAD_SOURCES.map(ls => (
                           <td key={ls.key} className="text-center px-3 py-2 font-semibold text-gray-700 border-l border-gray-100">{row.bySource?.[ls.key] || "—"}</td>
                         ))}
@@ -280,7 +278,7 @@ export default function Onboarding() {
                   })}
                   {salesStats.length > 5 && (
                     <tr>
-                      <td colSpan={9} className="text-center py-2">
+                      <td colSpan={8} className="text-center py-2">
                         <button onClick={() => setShowAllMonths(!showAllMonths)}
                           className="text-[10px] font-semibold text-violet-600 hover:text-violet-800 transition-colors">
                           {showAllMonths ? "Show less" : `Show all ${salesStats.length} months`}
@@ -524,11 +522,9 @@ function OnboardingRow({ client, coaches, idx, isPending, onUpdate, onEditReferr
         <select value={client.salesPerson || ""} onChange={e => onUpdate("salesPerson", e.target.value || null)}
           className={`w-full px-2 py-1.5 rounded text-xs font-semibold focus:outline-none border ${
             client.salesPerson === "Suzie" ? "bg-pink-50 border-pink-200 text-pink-600"
-            : client.salesPerson === "Alix" ? "bg-sky-50 border-sky-200 text-sky-600"
             : "bg-transparent border-gray-200 text-gray-400"}`}>
           <option value="">—</option>
           <option value="Suzie">Suzie</option>
-          {client.salesPerson === "Alix" && <option value="Alix">Alix</option>}
         </select>
       </td>
       {/* Referral */}
@@ -596,7 +592,7 @@ function CompletedTable({ groupedByMonth, coaches, onUpdateCoach, onUpdatePaymen
                     <EditableName initial={c.clientName} onSave={(name) => onUpdateName(c.id, name)} />
                   </td>
                   <td className="text-center px-2 py-2">
-                    <span className={`text-[10px] font-semibold ${c.salesPerson === "Suzie" ? "text-pink-600" : c.salesPerson === "Alix" ? "text-sky-600" : "text-gray-300"}`}>{c.salesPerson || "—"}</span>
+                    <span className={`text-[10px] font-semibold ${c.salesPerson === "Suzie" ? "text-pink-600" : "text-gray-300"}`}>{c.salesPerson === "Suzie" ? "Suzie" : "—"}</span>
                   </td>
                   <td className="text-center px-2 py-2">
                     <ReferralCell client={c} onEdit={() => onEditReferral(c)} />

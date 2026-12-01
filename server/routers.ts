@@ -24,6 +24,7 @@ import {
   TEAM_SLACK_CHANNEL,
   ONBOARDING_SLACK_CHANNEL,
 } from "../shared/const";
+import { parseRosterTags, stripRosterTags } from "../shared/rosterTags";
 import { ENV } from "./env";
 import {
   users,
@@ -2657,6 +2658,10 @@ const performanceRouter = t.router({
           const cleaned = rawName.replace(/\s*\(.*?\)\s*/g, "").replace(/\*+$/, "").trim();
           if (cleaned !== rawName.trim() && clean.includes(cleaned)) {
             rawNameMap[cleaned] = rawName;
+          } else if (clean.includes(rawName.trim()) && /\(/.test(rawName)) {
+            // Roster name kept its tags as the key (e.g. "Ami Rensen (26 Wk) 25 Jan") —
+            // map it to itself so the coach app can still read its finish date.
+            rawNameMap[rawName.trim()] = rawName;
           }
         }
       }
@@ -4153,31 +4158,14 @@ const milestonesRouter = t.router({
         fetchedCoaches.add(coachName);
         for (const day of ["monday", "tuesday", "wednesday", "thursday", "friday"] as const) {
           for (const rawName of raw[day]) {
-            const cleanName = rawName
-              .replace(/\s*\(.*\)\s*$/, "")               // strip trailing (anything)
-              .replace(/\s*UPFRONT.*$/i, "")              // strip inline "UPFRONT ..." or "UPFRONT - 22/04"
-              .replace(/\s*DEC\s*OFFER.*$/i, "")          // strip inline "DEC OFFER ..."
-              .replace(/\s*PAUSE.*$/i, "")                // strip inline "PAUSED ..." or "PAUSE - 22/04"
-              .replace(/\s*[-–—]\s*\d{1,2}[\s/.-]+\w+.*$/, "") // strip trailing "- 22/04" date suffix
-              .trim()
-              .toLowerCase();
+            // Shared parser (shared/rosterTags.ts) — reads EVERY bracket + trailing text,
+            // so "Anastasia Jossef (26 Wk) (14 Dec)" is both 26-wk AND cancelled.
+            const cleanName = stripRosterTags(rawName).toLowerCase();
             if (cleanName) rosterNames.add(cleanName);
-            const dateMatch = rawName.match(/\(([^)]+)\)/);
-            const dateTag = dateMatch?.[1]?.trim();
-            if (!dateTag) continue;
-            const isUpfrontOrDec = /UPFRONT|DEC.OFFER/i.test(dateTag);
-            const isPause = /PAUSE/i.test(dateTag);
-            if (isPause) {
-              pausedByName[cleanName] = dateTag;
-              continue; // paused is not cancellation
-            }
-            // "26 wk" / "14 wks" / "26 weeks" = subscription length, NOT a cancellation date.
-            const isSubscriptionLength = /\b\d+\s*(wk|wks|week|weeks)\b/i.test(dateTag);
-            if (is26WeekTag(dateTag)) is26ByName.add(cleanName);
-            if (isSubscriptionLength) continue;
-            const isCancellation = !isUpfrontOrDec && /\d/.test(dateTag);
-            if (!isCancellation) continue;
-            cancellationByName[cleanName] = dateTag;
+            const tags = parseRosterTags(rawName);
+            if (tags.packageWeeks === 26) is26ByName.add(cleanName);
+            if (tags.pausedDate) pausedByName[cleanName] = tags.pausedDate;
+            if (tags.cancellationDate) cancellationByName[cleanName] = tags.cancellationDate;
           }
         }
       } catch { /* roster fetch errors don't break milestones */ }
@@ -4185,7 +4173,7 @@ const milestonesRouter = t.router({
 
     const todayMon = getMonday(getTodayMelbourne());
     return clients.map(c => {
-      const nameKey = c.clientName ? c.clientName.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase() : "";
+      const nameKey = c.clientName ? stripRosterTags(c.clientName).toLowerCase() : "";
       const is26Week = is26WeekTag(c.clientName) || is26ByName.has(nameKey);
       const applicable = MILESTONES.filter(m => !m.only26 || is26Week);
       let weekNumber: number | null = null;
@@ -4209,7 +4197,7 @@ const milestonesRouter = t.router({
       // Strip parenthetical suffixes ("(26 wk)", "(UPFRONT - 27 JUL)" etc.)
       // so DB names with these tags still match the cleaned roster names.
       const cleanName = c.clientName
-        ? c.clientName.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase()
+        ? stripRosterTags(c.clientName).toLowerCase()
         : "";
       const cancellationDate = cleanName ? cancellationByName[cleanName] ?? null : null;
       const pausedDate = cleanName ? pausedByName[cleanName] ?? null : null;
@@ -4240,7 +4228,7 @@ const milestonesRouter = t.router({
       // accidentally hide active clients during a Sheets API hiccup.
       if (c.coach && fetchedCoaches.has(c.coach)) {
         const cleanName = c.clientName
-          ? c.clientName.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase()
+          ? stripRosterTags(c.clientName).toLowerCase()
           : "";
         if (!rosterNames.has(cleanName)) return false;
       }
@@ -4268,31 +4256,14 @@ const milestonesRouter = t.router({
         fetchedCoaches.add(coachName);
         for (const day of ["monday", "tuesday", "wednesday", "thursday", "friday"] as const) {
           for (const rawName of raw[day]) {
-            const cleanName = rawName
-              .replace(/\s*\(.*\)\s*$/, "")               // strip trailing (anything)
-              .replace(/\s*UPFRONT.*$/i, "")              // strip inline "UPFRONT ..." or "UPFRONT - 22/04"
-              .replace(/\s*DEC\s*OFFER.*$/i, "")          // strip inline "DEC OFFER ..."
-              .replace(/\s*PAUSE.*$/i, "")                // strip inline "PAUSED ..." or "PAUSE - 22/04"
-              .replace(/\s*[-–—]\s*\d{1,2}[\s/.-]+\w+.*$/, "") // strip trailing "- 22/04" date suffix
-              .trim()
-              .toLowerCase();
+            // Shared parser (shared/rosterTags.ts) — reads EVERY bracket + trailing text,
+            // so "Anastasia Jossef (26 Wk) (14 Dec)" is both 26-wk AND cancelled.
+            const cleanName = stripRosterTags(rawName).toLowerCase();
             if (cleanName) rosterNames.add(cleanName);
-            const dateMatch = rawName.match(/\(([^)]+)\)/);
-            const dateTag = dateMatch?.[1]?.trim();
-            if (!dateTag) continue;
-            const isUpfrontOrDec = /UPFRONT|DEC.OFFER/i.test(dateTag);
-            const isPause = /PAUSE/i.test(dateTag);
-            if (isPause) {
-              pausedByName[cleanName] = dateTag;
-              continue; // paused is not cancellation
-            }
-            // "26 wk" / "14 wks" / "26 weeks" = subscription length, NOT a cancellation date.
-            const isSubscriptionLength = /\b\d+\s*(wk|wks|week|weeks)\b/i.test(dateTag);
-            if (is26WeekTag(dateTag)) is26ByName.add(cleanName);
-            if (isSubscriptionLength) continue;
-            const isCancellation = !isUpfrontOrDec && /\d/.test(dateTag);
-            if (!isCancellation) continue;
-            cancellationByName[cleanName] = dateTag;
+            const tags = parseRosterTags(rawName);
+            if (tags.packageWeeks === 26) is26ByName.add(cleanName);
+            if (tags.pausedDate) pausedByName[cleanName] = tags.pausedDate;
+            if (tags.cancellationDate) cancellationByName[cleanName] = tags.cancellationDate;
           }
         }
       } catch { /* roster fetch errors don't break milestones */ }
@@ -4311,19 +4282,19 @@ const milestonesRouter = t.router({
         // Strip parenthetical suffixes ("(26 wk)", "(UPFRONT - 27 JUL)") before
         // matching — roster names are already cleaned, so a raw DB name like
         // "Alex Smith (26 wk)" would otherwise miss and be wrongly hidden.
-        const cleanName = c.clientName ? c.clientName.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase() : "";
+        const cleanName = c.clientName ? stripRosterTags(c.clientName).toLowerCase() : "";
         if (!rosterNames.has(cleanName)) continue;
       }
       const startMon = getMonday(c.sentToClient);
       const diff = new Date(todayMon + "T00:00:00").getTime() - new Date(startMon + "T00:00:00").getTime();
       const weekNumber = Math.floor(diff / (7 * 86400000)) + 1;
       const is26Week = is26WeekTag(c.clientName)
-        || is26ByName.has(c.clientName ? c.clientName.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase() : "");
+        || is26ByName.has(c.clientName ? stripRosterTags(c.clientName).toLowerCase() : "");
       if (alerts[weekNumber] && (!alerts[weekNumber].milestone.only26 || is26Week)) {
         const contactedAt = (c as any)[`milestone${weekNumber}ContactedAt`] ?? null;
         const rating = (c as any)[`milestone${weekNumber}Rating`] ?? null;
         const notes = (c as any)[`milestone${weekNumber}Notes`] ?? null;
-        const lowerName = c.clientName ? c.clientName.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase() : "";
+        const lowerName = c.clientName ? stripRosterTags(c.clientName).toLowerCase() : "";
         const cancellationDate = lowerName ? cancellationByName[lowerName] ?? null : null;
         const pausedDate = lowerName ? pausedByName[lowerName] ?? null : null;
         const isUpfront = c.paymentType === 'upfront';

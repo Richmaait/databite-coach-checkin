@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect } from "react";
+import { parseRosterTags } from "@shared/rosterTags";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
 import DashboardLayout from "@/components/DashboardLayout";
@@ -945,15 +946,12 @@ export default function ClientCheckins() {
 
                           // Check raw name for date/tag info
                           const rawName = (roster as any)?.rawNameMap?.[clientName] as string | undefined;
-                          const dateMatch = rawName?.match(/\(([^)]+)\)/);
-                          const dateTag = dateMatch?.[1]?.trim() ?? null;
-                          const isUpfrontOrDec = dateTag && /UPFRONT|DEC.OFFER/i.test(dateTag);
-                          const isPauseTag = dateTag && /paus/i.test(dateTag);
-                          // Package tag: "26 Wk", "14 Wk" etc. — coaching package length, NOT a cancellation
-                          const packageMatch = dateTag?.match(/(\d+)\s*wk\b/i);
-                          const packageWeeks = packageMatch ? parseInt(packageMatch[1], 10) : null;
-                          // Only treat as cancellation if the tag looks like a date (has a number) and is NOT a pause, upfront/dec offer, or package
-                          const isCancellation = dateTag && !isUpfrontOrDec && !isPauseTag && !packageWeeks && /\d/.test(dateTag);
+                          // Shared parser reads every bracket, so "(26 Wk) (14 Dec)" shows
+                          // the 26wk badge AND the cancellation C (finishes 14 Dec).
+                          const rosterTags = parseRosterTags(rawName);
+                          const packageWeeks = rosterTags.packageWeeks;
+                          const dateTag = rosterTags.cancellationDate;
+                          const isCancellation = !!dateTag;
 
                           return (
                             <div

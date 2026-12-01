@@ -10,6 +10,10 @@ const MILESTONE_COLORS: Record<number, { bg: string; border: string; text: strin
   4: { bg: "bg-pink-500/15", border: "border-pink-500/25", text: "text-pink-300" },
   8: { bg: "bg-violet-500/15", border: "border-violet-500/25", text: "text-violet-300" },
   12: { bg: "bg-cyan-500/15", border: "border-cyan-500/25", text: "text-cyan-300" },
+  // 26-week clients only
+  16: { bg: "bg-emerald-500/15", border: "border-emerald-500/25", text: "text-emerald-300" },
+  20: { bg: "bg-amber-500/15", border: "border-amber-500/25", text: "text-amber-300" },
+  24: { bg: "bg-rose-500/15", border: "border-rose-500/25", text: "text-rose-300" },
 };
 
 export default function Milestones() {
@@ -111,11 +115,11 @@ export default function Milestones() {
         <div className="flex items-start justify-between gap-4">
           <div>
             <h1 className="text-3xl font-bold text-white/90" style={{ fontFamily: "'Comfortaa', cursive" }}>Milestones</h1>
-            <p className="text-sm text-white/50 mt-1">Client milestone alerts — weeks 2, 4, 8, 12</p>
+            <p className="text-sm text-white/50 mt-1">Client milestone alerts — weeks 2, 4, 8, 12 · plus 16, 20, 24 for 26-week clients</p>
           </div>
           <button
             onClick={() => {
-              if (confirm("Pull the latest 🟢🟡🔴 ratings + notes from Client Progress into the milestones for any client currently at week 2, 4, 8 or 12?")) {
+              if (confirm("Pull the latest 🟢🟡🔴 ratings + notes from Client Progress into the milestones for any client currently at week 2, 4, 8 or 12 (or 16, 20, 24 for 26-week clients)?")) {
                 syncSweepMutation.mutate({});
               }
             }}
@@ -234,6 +238,9 @@ export default function Milestones() {
                   <th className="text-center px-2 py-2 font-medium text-pink-300/60">Wk 4</th>
                   <th className="text-center px-2 py-2 font-medium text-violet-300/60">Wk 8</th>
                   <th className="text-center px-2 py-2 font-medium text-cyan-300/60">Wk 12</th>
+                  <th className="text-center px-2 py-2 font-medium text-emerald-300/60" title="26-week clients only">Wk 16</th>
+                  <th className="text-center px-2 py-2 font-medium text-amber-300/60" title="26-week clients only">Wk 20</th>
+                  <th className="text-center px-2 py-2 font-medium text-rose-300/60" title="26-week clients only">Wk 24</th>
                   <th className="text-center px-2 py-2 font-medium text-emerald-300/70 border-l border-white/[0.08]">Current</th>
                 </tr>
               </thead>
@@ -241,7 +248,7 @@ export default function Milestones() {
                 {filtered.map(c => {
                   const milestone = c.currentMilestone;
                   const colors = milestone ? MILESTONE_COLORS[milestone.week] : null;
-                  const history = (c as any).milestoneHistory as Array<{ week: number; label: string; contactedAt: string | null; rating: string | null; notes: string | null }> | undefined;
+                  const history = (c as any).milestoneHistory as Array<{ week: number; applies?: boolean; label: string; contactedAt: string | null; rating: string | null; notes: string | null }> | undefined;
                   const cancellationDate = (c as any).cancellationDate as string | null | undefined;
                   const pausedDate = (c as any).pausedDate as string | null | undefined;
                   const paymentType = (c as any).paymentType as string | null | undefined;
@@ -261,6 +268,9 @@ export default function Milestones() {
                               <span className="w-4 h-4 rounded-full bg-blue-500/20 border border-blue-500/30 flex items-center justify-center text-[8px] font-bold text-blue-300 cursor-default">P</span>
                               <span className="cancel-tip-text">Paused — {pausedDate}</span>
                             </span>
+                          )}
+                          {(c as any).is26Week && (
+                            <span className="shrink-0 text-[8px] font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-400/30 rounded px-1 py-0.5 leading-none" title="26-week minimum — extra milestones at weeks 16, 20, 24">26 WK</span>
                           )}
                           {paymentType === 'upfront' && (
                             <span className="shrink-0 text-[8px] font-bold text-amber-300 bg-amber-500/15 border border-amber-400/30 rounded px-1 py-0.5 leading-none" title="Paid upfront — no subscription churn risk">UPFRONT</span>
@@ -285,6 +295,8 @@ export default function Milestones() {
                         // Show the dot when a rating has been set OR the client was marked contacted
                         const hasData = !!(h.contactedAt || h.rating);
                         const isEditing = editing?.id === c.id && editing?.week === h.week;
+                        // Wk 16/20/24 only apply to 26-week clients — blank cell for everyone else.
+                        if (h.applies === false) return <td key={h.week} className="px-1 py-2" />;
                         return (
                           <td key={h.week} className="text-center px-1 py-2 max-w-[120px] align-top">
                             {isEditing ? (

@@ -314,6 +314,16 @@ export const onboardingClients = mysqlTable("onboarding_clients", {
   milestone12ContactedAt: varchar("milestone12ContactedAt", { length: 10 }),
   milestone12Rating: varchar("milestone12Rating", { length: 16 }),
   milestone12Notes: text("milestone12Notes"),
+  // Extra milestones for 26-week-minimum clients only ("(26 wk)" tag).
+  milestone16ContactedAt: varchar("milestone16ContactedAt", { length: 10 }),
+  milestone16Rating: varchar("milestone16Rating", { length: 16 }),
+  milestone16Notes: text("milestone16Notes"),
+  milestone20ContactedAt: varchar("milestone20ContactedAt", { length: 10 }),
+  milestone20Rating: varchar("milestone20Rating", { length: 16 }),
+  milestone20Notes: text("milestone20Notes"),
+  milestone24ContactedAt: varchar("milestone24ContactedAt", { length: 10 }),
+  milestone24Rating: varchar("milestone24Rating", { length: 16 }),
+  milestone24Notes: text("milestone24Notes"),
   // "Current" column (All Active Clients) — a standalone rating/note set any
   // time, independent of the milestone weeks. currentWeek = the week it was set.
   currentRating: varchar("currentRating", { length: 16 }),

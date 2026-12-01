@@ -4118,7 +4118,14 @@ const MILESTONES = [
   { week: 4, label: "First Milestone", description: "Celebrate their first month" },
   { week: 8, label: "On-Track Check", description: "Are they on track?" },
   { week: 12, label: "Progress Review", description: "End of minimum commitment" },
-];
+  // 26-week-minimum clients only (name tagged "(26 wk)" on the roster or in the DB)
+  { week: 16, label: "26-wk Check-in", description: "Week 16 check-in (26-week clients)", only26: true },
+  { week: 20, label: "26-wk Check-in", description: "Week 20 check-in (26-week clients)", only26: true },
+  { week: 24, label: "26-wk Review", description: "Week 24 review ahead of their 26-week finish", only26: true },
+] as Array<{ week: number; label: string; description: string; only26?: boolean }>;
+
+/** True when a name/tag marks a 26-week minimum client, e.g. "Jane Smith (26 wk)". */
+const is26WeekTag = (s?: string | null) => !!s && /\b26\s*(wk|wks|week|weeks)\b/i.test(s);
 
 const milestonesRouter = t.router({
   getAll: adminProcedure.query(async () => {
@@ -4137,6 +4144,7 @@ const milestonesRouter = t.router({
     const coachNames = [...new Set(clients.map(c => c.coach).filter(Boolean) as string[])];
     const cancellationByName: Record<string, string> = {};
     const pausedByName: Record<string, string> = {};
+    const is26ByName = new Set<string>();
     const rosterNames = new Set<string>();
     const fetchedCoaches = new Set<string>();
     await Promise.all(coachNames.map(async (coachName) => {
@@ -4165,6 +4173,7 @@ const milestonesRouter = t.router({
             }
             // "26 wk" / "14 wks" / "26 weeks" = subscription length, NOT a cancellation date.
             const isSubscriptionLength = /\b\d+\s*(wk|wks|week|weeks)\b/i.test(dateTag);
+            if (is26WeekTag(dateTag)) is26ByName.add(cleanName);
             if (isSubscriptionLength) continue;
             const isCancellation = !isUpfrontOrDec && /\d/.test(dateTag);
             if (!isCancellation) continue;
@@ -4176,17 +4185,22 @@ const milestonesRouter = t.router({
 
     const todayMon = getMonday(getTodayMelbourne());
     return clients.map(c => {
+      const nameKey = c.clientName ? c.clientName.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase() : "";
+      const is26Week = is26WeekTag(c.clientName) || is26ByName.has(nameKey);
+      const applicable = MILESTONES.filter(m => !m.only26 || is26Week);
       let weekNumber: number | null = null;
       let currentMilestone: typeof MILESTONES[number] | null = null;
       if (c.sentToClient) {
         const startMon = getMonday(c.sentToClient);
         const diff = new Date(todayMon + "T00:00:00").getTime() - new Date(startMon + "T00:00:00").getTime();
         weekNumber = Math.floor(diff / (7 * 86400000)) + 1;
-        currentMilestone = MILESTONES.find(m => m.week === weekNumber) ?? null;
+        currentMilestone = applicable.find(m => m.week === weekNumber) ?? null;
       }
-      const nextMilestone = weekNumber ? MILESTONES.find(m => m.week > weekNumber!) ?? null : MILESTONES[0];
+      const nextMilestone = weekNumber ? applicable.find(m => m.week > weekNumber!) ?? null : applicable[0];
+      // Always one entry per milestone column; applies=false → cell left blank (non-26-wk clients at 16/20/24).
       const milestoneHistory = MILESTONES.map(m => ({
         week: m.week,
+        applies: !m.only26 || is26Week,
         label: m.label,
         contactedAt: (c as any)[`milestone${m.week}ContactedAt`] ?? null,
         rating: (c as any)[`milestone${m.week}Rating`] ?? null,
@@ -4209,6 +4223,7 @@ const milestonesRouter = t.router({
         cancellationDate,
         pausedDate,
         weekNumber,
+        is26Week,
         currentMilestone,
         nextMilestone,
         milestoneHistory,
@@ -4244,6 +4259,7 @@ const milestonesRouter = t.router({
     const coachNames = [...new Set(clients.map(c => c.coach).filter(Boolean) as string[])];
     const cancellationByName: Record<string, string> = {};
     const pausedByName: Record<string, string> = {};
+    const is26ByName = new Set<string>();
     const rosterNames = new Set<string>();
     const fetchedCoaches = new Set<string>();
     await Promise.all(coachNames.map(async (coachName) => {
@@ -4272,6 +4288,7 @@ const milestonesRouter = t.router({
             }
             // "26 wk" / "14 wks" / "26 weeks" = subscription length, NOT a cancellation date.
             const isSubscriptionLength = /\b\d+\s*(wk|wks|week|weeks)\b/i.test(dateTag);
+            if (is26WeekTag(dateTag)) is26ByName.add(cleanName);
             if (isSubscriptionLength) continue;
             const isCancellation = !isUpfrontOrDec && /\d/.test(dateTag);
             if (!isCancellation) continue;
@@ -4300,7 +4317,9 @@ const milestonesRouter = t.router({
       const startMon = getMonday(c.sentToClient);
       const diff = new Date(todayMon + "T00:00:00").getTime() - new Date(startMon + "T00:00:00").getTime();
       const weekNumber = Math.floor(diff / (7 * 86400000)) + 1;
-      if (alerts[weekNumber]) {
+      const is26Week = is26WeekTag(c.clientName)
+        || is26ByName.has(c.clientName ? c.clientName.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase() : "");
+      if (alerts[weekNumber] && (!alerts[weekNumber].milestone.only26 || is26Week)) {
         const contactedAt = (c as any)[`milestone${weekNumber}ContactedAt`] ?? null;
         const rating = (c as any)[`milestone${weekNumber}Rating`] ?? null;
         const notes = (c as any)[`milestone${weekNumber}Notes`] ?? null;
@@ -4316,7 +4335,7 @@ const milestonesRouter = t.router({
   }),
 
   markContacted: adminProcedure
-    .input(z.object({ id: z.number(), week: z.number(), undo: z.boolean().optional() }))
+    .input(z.object({ id: z.number(), week: z.number().refine(w => MILESTONES.some(m => m.week === w)), undo: z.boolean().optional() }))
     .mutation(async ({ input }) => {
       const db = await requireDb();
       if (input.undo) {
@@ -4333,7 +4352,7 @@ const milestonesRouter = t.router({
     }),
 
   setRating: adminProcedure
-    .input(z.object({ id: z.number(), week: z.number(), rating: z.enum(["green", "yellow", "red", "blue"]) }))
+    .input(z.object({ id: z.number(), week: z.number().refine(w => MILESTONES.some(m => m.week === w)), rating: z.enum(["green", "yellow", "red", "blue"]) }))
     .mutation(async ({ input }) => {
       const db = await requireDb();
       const field = `milestone${input.week}Rating` as any;
@@ -4365,7 +4384,7 @@ const milestonesRouter = t.router({
     }),
 
   setNotes: adminProcedure
-    .input(z.object({ id: z.number(), week: z.number(), notes: z.string() }))
+    .input(z.object({ id: z.number(), week: z.number().refine(w => MILESTONES.some(m => m.week === w)), notes: z.string() }))
     .mutation(async ({ input }) => {
       const db = await requireDb();
       const field = `milestone${input.week}Notes` as any;
@@ -4491,13 +4510,14 @@ const milestonesRouter = t.router({
       const todayMon = getMonday(getTodayMelbourne());
       const today = getTodayMelbourne();
       const MILESTONE_WEEKS = [2, 4, 8, 12];
+      const MILESTONE_WEEKS_26 = [16, 20, 24]; // only for clients tagged "(26 wk)"
       const updated: Array<{ clientName: string; week: number; rating: string }> = [];
 
       for (const cl of clients) {
         if (!cl.sentToClient) continue;
         const startMon = getMonday(cl.sentToClient);
         const week = Math.floor((new Date(todayMon + "T00:00:00").getTime() - new Date(startMon + "T00:00:00").getTime()) / (7 * 86400000)) + 1;
-        if (!MILESTONE_WEEKS.includes(week)) continue;
+        if (!MILESTONE_WEEKS.includes(week) && !(MILESTONE_WEEKS_26.includes(week) && is26WeekTag(cl.clientName))) continue;
 
         const r = ratingByKey.get(normCoach(cl.coach) + "|" + cleanName(cl.clientName));
         if (!r) continue;

@@ -522,9 +522,12 @@ function OnboardingRow({ client, coaches, idx, isPending, onUpdate, onEditReferr
         <select value={client.salesPerson || ""} onChange={e => onUpdate("salesPerson", e.target.value || null)}
           className={`w-full px-2 py-1.5 rounded text-xs font-semibold focus:outline-none border ${
             client.salesPerson === "Suzie" ? "bg-pink-50 border-pink-200 text-pink-600"
+            : client.salesPerson === "Alix" ? "bg-sky-50 border-sky-200 text-sky-600"
             : "bg-transparent border-gray-200 text-gray-400"}`}>
           <option value="">—</option>
           <option value="Suzie">Suzie</option>
+          {/* Alix has left — not offered for new sales, but kept on clients Alix sold */}
+          {client.salesPerson === "Alix" && <option value="Alix">Alix</option>}
         </select>
       </td>
       {/* Referral */}
@@ -592,7 +595,7 @@ function CompletedTable({ groupedByMonth, coaches, onUpdateCoach, onUpdatePaymen
                     <EditableName initial={c.clientName} onSave={(name) => onUpdateName(c.id, name)} />
                   </td>
                   <td className="text-center px-2 py-2">
-                    <span className={`text-[10px] font-semibold ${c.salesPerson === "Suzie" ? "text-pink-600" : "text-gray-300"}`}>{c.salesPerson === "Suzie" ? "Suzie" : "—"}</span>
+                    <span className={`text-[10px] font-semibold ${c.salesPerson === "Suzie" ? "text-pink-600" : c.salesPerson === "Alix" ? "text-sky-600" : "text-gray-300"}`}>{c.salesPerson || "—"}</span>
                   </td>
                   <td className="text-center px-2 py-2">
                     <ReferralCell client={c} onEdit={() => onEditReferral(c)} />

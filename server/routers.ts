@@ -3762,6 +3762,10 @@ const onboardingRouter = t.router({
       dateDue: z.string().optional(),
       salesPerson: z.string().optional(),
       paymentType: z.string().optional(),
+      leadSource: z.enum(["marketing", "organic", "referral", "returning"]).optional(),
+      referredBy: z.string().optional(),
+      referrerRelation: z.string().optional(),
+      referrerType: z.string().optional(),
       notes: z.string().optional(),
     }))
     .mutation(async ({ input }) => {
@@ -3773,6 +3777,10 @@ const onboardingRouter = t.router({
         datePaid: input.datePaid ?? null,
         dateDue: input.dateDue ?? null,
         salesPerson: input.salesPerson ?? null,
+        leadSource: input.leadSource ?? null,
+        referredBy: input.leadSource === "referral" ? (input.referredBy?.trim() || null) : null,
+        referrerRelation: input.leadSource === "referral" ? (input.referrerRelation?.trim() || null) : null,
+        referrerType: input.leadSource === "referral" ? (input.referrerType?.trim() || null) : null,
         paymentType,
         // Upfront = paid in full = no subscription risk → auto-tick the subscription column
         // so coaches see at a glance which clients don't need a recurring payment chase.
@@ -3802,6 +3810,10 @@ const onboardingRouter = t.router({
       assignedDay: z.enum(["monday", "tuesday", "wednesday", "thursday", "friday"]).nullable().optional(),
       paymentType: z.enum(["subscription", "upfront"]).nullable().optional(),
       salesPerson: z.string().nullable().optional(),
+      leadSource: z.enum(["marketing", "organic", "referral", "returning"]).nullable().optional(),
+      referredBy: z.string().nullable().optional(),
+      referrerRelation: z.string().nullable().optional(),
+      referrerType: z.string().nullable().optional(),
       notes: z.string().nullable().optional(),
       status: z.enum(["onboarding", "active", "cancelled"]).optional(),
     }))
@@ -3825,6 +3837,14 @@ const onboardingRouter = t.router({
       if (fields.assignedDay !== undefined) update.assignedDay = fields.assignedDay;
       if (fields.paymentType !== undefined) update.paymentType = fields.paymentType;
       if (fields.salesPerson !== undefined) update.salesPerson = fields.salesPerson;
+      if (fields.leadSource !== undefined) update.leadSource = fields.leadSource;
+      if (fields.referredBy !== undefined) update.referredBy = fields.referredBy?.trim() || null;
+      if (fields.referrerRelation !== undefined) update.referrerRelation = fields.referrerRelation?.trim() || null;
+      if (fields.referrerType !== undefined) update.referrerType = fields.referrerType?.trim() || null;
+      // Switching away from "referral" clears the referrer details so they can't go stale.
+      if (fields.leadSource !== undefined && fields.leadSource !== "referral") {
+        update.referredBy = null; update.referrerRelation = null; update.referrerType = null;
+      }
       if (fields.notes !== undefined) update.notes = fields.notes;
       if (fields.status !== undefined) update.status = fields.status;
       if (Object.keys(update).length === 0) return { ok: true };
@@ -3943,13 +3963,27 @@ const onboardingRouter = t.router({
       "2026-04": { Suzie: 5 },
     };
 
-    const byMonth: Record<string, { total: number; bySeller: Record<string, number> }> = {};
+    type Ref = { client: string; referredBy: string | null; relation: string | null; referrerType: string | null };
+    const byMonth: Record<string, { total: number; bySeller: Record<string, number>; bySource?: Record<string, number>; referrals?: Ref[] }> = {};
     for (const r of rows) {
       const d = r.datePaid || "";
       const month = d ? d.slice(0, 7) : null;
       if (!month || month < "2025-01") continue; // Only 2025+ data
       if (!byMonth[month]) byMonth[month] = { total: 0, bySeller: {} };
       byMonth[month].total++;
+      const src = (r as any).leadSource as string | null;
+      if (src) {
+        byMonth[month].bySource ??= {};
+        byMonth[month].bySource![src] = (byMonth[month].bySource![src] || 0) + 1;
+      }
+      if (src === "referral") {
+        (byMonth[month].referrals ??= []).push({
+          client: r.clientName,
+          referredBy: (r as any).referredBy ?? null,
+          relation: (r as any).referrerRelation ?? null,
+          referrerType: (r as any).referrerType ?? null,
+        });
+      }
       const seller = r.salesPerson || "Unassigned";
       byMonth[month].bySeller[seller] = (byMonth[month].bySeller[seller] || 0) + 1;
     }

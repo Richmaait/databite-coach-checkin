@@ -40,6 +40,26 @@ const MONTH_BAR_COLORS = [
   "bg-cyan-100 text-cyan-800", "bg-amber-100 text-amber-800", "bg-rose-100 text-rose-800", "bg-teal-100 text-teal-800",
   "bg-indigo-100 text-indigo-800", "bg-orange-100 text-orange-800", "bg-fuchsia-100 text-fuchsia-800", "bg-lime-100 text-lime-800",
 ];
+// Lead source — where each client came from. For referrals, "Relation to client" =
+// how the referrer knows the new client; "Referrer is" = the referrer's relationship to Databite.
+const LEAD_SOURCES = [
+  { key: "marketing", label: "Marketing", cls: "bg-orange-50 text-orange-700 border-orange-200", on: "bg-orange-500 text-white border-orange-500" },
+  { key: "organic", label: "Organic", cls: "bg-lime-50 text-lime-700 border-lime-200", on: "bg-lime-600 text-white border-lime-600" },
+  { key: "referral", label: "Referral", cls: "bg-teal-50 text-teal-700 border-teal-200", on: "bg-teal-600 text-white border-teal-600" },
+  { key: "returning", label: "Returning", cls: "bg-indigo-50 text-indigo-700 border-indigo-200", on: "bg-indigo-600 text-white border-indigo-600" },
+] as const;
+type LeadSource = typeof LEAD_SOURCES[number]["key"];
+const REFERRAL_RELATIONS = ["Friend", "Family", "Partner", "Work colleague", "Gym / training friend", "Other"];
+const REFERRER_TYPES = ["Current client", "Past client", "Coach / staff", "Not a client"];
+
+type ReferralData = { leadSource: LeadSource | ""; referredBy: string; referrerRelation: string; referrerType: string };
+
+function referralLabel(c: any): string {
+  if (c?.leadSource !== "referral") return "";
+  const who = c.referredBy || "Unknown";
+  return c.referrerRelation ? `${who} (${c.referrerRelation})` : who;
+}
+
 const MONTH_NAMES = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 
 type Tab = "onboarding" | "completed";
@@ -55,6 +75,7 @@ export default function Onboarding() {
   const [videoAlertClient, setVideoAlertClient] = useState<{ id: number; name: string } | null>(null);
   const [videoAlertNote, setVideoAlertNote] = useState("");
   const [showAllMonths, setShowAllMonths] = useState(false);
+  const [referralClient, setReferralClient] = useState<any | null>(null);
 
   const { data: onboardingClients, refetch: refetchOnboarding, isLoading: loadingOnboarding } = trpc.onboarding.list.useQuery({ status: "onboarding" });
   const { data: activeClients, refetch: refetchActive, isLoading: loadingActive } = trpc.onboarding.list.useQuery({ status: "completed" as any });
@@ -187,6 +208,36 @@ export default function Onboarding() {
             </div>
           )}
 
+          {/* Referral editor modal */}
+          {referralClient && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center">
+              <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => setReferralClient(null)} />
+              <div className="relative bg-white rounded-2xl border border-gray-200 shadow-2xl p-6 w-full max-w-md mx-4">
+                <h3 className="text-base font-bold text-gray-800 mb-4">Source: {referralClient.clientName}</h3>
+                <ReferralEditor
+                  initial={{
+                    leadSource: referralClient.leadSource || "",
+                    referredBy: referralClient.referredBy || "",
+                    referrerRelation: referralClient.referrerRelation || "",
+                    referrerType: referralClient.referrerType || "",
+                  }}
+                  onCancel={() => setReferralClient(null)}
+                  onSave={(r) => {
+                    updateMutation.mutate({
+                      id: referralClient.id,
+                      leadSource: r.leadSource || null,
+                      ...(r.leadSource === "referral" ? {
+                        referredBy: r.referredBy || null,
+                        referrerRelation: r.referrerRelation || null,
+                        referrerType: r.referrerType || null,
+                      } : {}),
+                    });
+                    setReferralClient(null);
+                  }} />
+              </div>
+            </div>
+          )}
+
           {/* Sales summary */}
           {tab === "completed" && salesStats && salesStats.length > 0 && (
             <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-x-auto -mx-6 px-0 sm:mx-0 mb-4">
@@ -197,6 +248,10 @@ export default function Onboarding() {
                     <th className="text-center px-3 py-2.5 font-semibold text-gray-500 uppercase tracking-wider text-[10px] border-l border-gray-200">Total</th>
                     <th className="text-center px-3 py-2.5 font-semibold text-pink-500 uppercase tracking-wider text-[10px] border-l border-gray-200 bg-pink-50/40">Suzie</th>
                     <th className="text-center px-3 py-2.5 font-semibold text-sky-500 uppercase tracking-wider text-[10px] border-l border-gray-200 bg-sky-50/40">Alix</th>
+                    {LEAD_SOURCES.map(ls => (
+                      <th key={ls.key} className="text-center px-3 py-2.5 font-semibold text-gray-500 uppercase tracking-wider text-[10px] border-l border-gray-200">{ls.label}</th>
+                    ))}
+                    <th className="text-left px-3 py-2.5 font-semibold text-teal-600 uppercase tracking-wider text-[10px] border-l border-gray-200 bg-teal-50/40">Referred by</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -209,12 +264,20 @@ export default function Onboarding() {
                         <td className="text-center px-3 py-2 font-bold text-gray-900 text-sm border-l border-gray-100">{row.total}</td>
                         <td className="text-center px-3 py-2 font-semibold text-pink-600 border-l border-gray-100 bg-pink-50/20">{row.bySeller?.Suzie || "—"}</td>
                         <td className="text-center px-3 py-2 font-semibold text-sky-600 border-l border-gray-100 bg-sky-50/20">{row.bySeller?.Alix || "—"}</td>
+                        {LEAD_SOURCES.map(ls => (
+                          <td key={ls.key} className="text-center px-3 py-2 font-semibold text-gray-700 border-l border-gray-100">{row.bySource?.[ls.key] || "—"}</td>
+                        ))}
+                        <td className="px-3 py-2 border-l border-gray-100 bg-teal-50/20 text-[10px] text-teal-700 whitespace-normal">
+                          {row.referrals?.length
+                            ? row.referrals.map((r: any) => `${r.client} ← ${r.referredBy || "?"}`).join(", ")
+                            : <span className="text-gray-300">—</span>}
+                        </td>
                       </tr>
                     );
                   })}
                   {salesStats.length > 5 && (
                     <tr>
-                      <td colSpan={4} className="text-center py-2">
+                      <td colSpan={9} className="text-center py-2">
                         <button onClick={() => setShowAllMonths(!showAllMonths)}
                           className="text-[10px] font-semibold text-violet-600 hover:text-violet-800 transition-colors">
                           {showAllMonths ? "Show less" : `Show all ${salesStats.length} months`}
@@ -226,6 +289,9 @@ export default function Onboarding() {
               </table>
             </div>
           )}
+
+          {/* Referrals by referrer (per year) */}
+          {tab === "completed" && salesStats && <ReferralSummary salesStats={salesStats as any[]} />}
 
           {/* Content */}
           {isLoading ? (
@@ -251,6 +317,7 @@ export default function Onboarding() {
                     <th className="text-center px-4 py-3 font-bold text-gray-700 text-[11px] border-r border-gray-200 w-[120px]">Day</th>
                     <th className="text-center px-4 py-3 font-bold text-gray-700 text-[11px] border-r border-gray-200 w-[90px]">Type</th>
                     <th className="text-center px-4 py-3 font-bold text-gray-700 text-[11px] border-r border-gray-200 w-[110px]">Sale</th>
+                    <th className="text-center px-4 py-3 font-bold text-gray-700 text-[11px] border-r border-gray-200 w-[160px]">Source</th>
                     <th className="text-left px-4 py-3 font-bold text-gray-700 text-[11px] border-r border-gray-200 w-[280px]">Notes</th>
                     <th className="text-center px-4 py-3 font-bold text-gray-700 text-[11px] w-[80px]">Finalise</th>
                   </tr>
@@ -262,6 +329,7 @@ export default function Onboarding() {
                     return (
                     <OnboardingRow key={client.id} client={client} coaches={coaches} idx={idx} isPending={isPending}
                       onUpdate={(f, v) => onUpdate(client.id, f, v)}
+                      onEditReferral={() => setReferralClient(client)}
                       onAlertVideo={() => { setVideoAlertClient({ id: client.id, name: client.clientName }); setVideoAlertNote(""); }}
                       onUndoVideo={() => { if (confirm(`Undo video alert for ${client.clientName}?`)) undoVideoMutation.mutate({ id: client.id }); }}
                       onDelete={() => { if (confirm(`Delete ${client.clientName}? This cannot be undone.`)) deleteMutation.mutate({ id: client.id }); }}
@@ -278,6 +346,7 @@ export default function Onboarding() {
               onUpdateCoach={(id, c) => updateMutation.mutate({ id, coach: c })}
               onUpdatePaymentType={(id, pt) => updateMutation.mutate({ id, paymentType: pt as any })}
               onUpdateName={(id, name) => updateMutation.mutate({ id, clientName: name })}
+              onEditReferral={(c) => setReferralClient(c)}
             />
           )}
 
@@ -288,9 +357,9 @@ export default function Onboarding() {
   );
 }
 
-function OnboardingRow({ client, coaches, idx, isPending, onUpdate, onAlertVideo, onUndoVideo, onDelete, onFinalise }: {
+function OnboardingRow({ client, coaches, idx, isPending, onUpdate, onEditReferral, onAlertVideo, onUndoVideo, onDelete, onFinalise }: {
   client: any; coaches: Array<{ id: number; name: string }>; idx: number; isPending: boolean;
-  onUpdate: (field: string, value: any) => void; onAlertVideo: () => void; onUndoVideo: () => void; onDelete: () => void;
+  onUpdate: (field: string, value: any) => void; onEditReferral: () => void; onAlertVideo: () => void; onUndoVideo: () => void; onDelete: () => void;
   onFinalise: (coachId: number, coachName: string, day: string, paymentType: "subscription" | "upfront", upfrontWeeks?: number) => void;
 }) {
   const videoSent = !!client.videoAlertSentAt;
@@ -459,6 +528,10 @@ function OnboardingRow({ client, coaches, idx, isPending, onUpdate, onAlertVideo
           {client.salesPerson === "Alix" && <option value="Alix">Alix</option>}
         </select>
       </td>
+      {/* Referral */}
+      <td className={`text-center px-2 py-1.5 ${cellBorder}`}>
+        <ReferralCell client={client} onEdit={onEditReferral} />
+      </td>
       {/* Notes */}
       <td className={`px-2 py-1.5 ${cellBorder}`}>
         <input type="text" defaultValue={client.notes || ""} placeholder="..."
@@ -478,12 +551,13 @@ function OnboardingRow({ client, coaches, idx, isPending, onUpdate, onAlertVideo
   );
 }
 
-function CompletedTable({ groupedByMonth, coaches, onUpdateCoach, onUpdatePaymentType, onUpdateName }: {
+function CompletedTable({ groupedByMonth, coaches, onUpdateCoach, onUpdatePaymentType, onUpdateName, onEditReferral }: {
   groupedByMonth: [string, any[]][];
   coaches: Array<{ id: number; name: string }>;
   onUpdateCoach: (id: number, coach: string) => void;
   onUpdatePaymentType: (id: number, pt: "subscription" | "upfront") => void;
   onUpdateName: (id: number, name: string) => void;
+  onEditReferral: (client: any) => void;
 }) {
   return (
     <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-x-auto -mx-6 px-0 sm:mx-0">
@@ -492,6 +566,7 @@ function CompletedTable({ groupedByMonth, coaches, onUpdateCoach, onUpdatePaymen
           <tr className="bg-gray-50 border-b border-gray-200">
             <th className="text-left px-3 py-2 font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Client</th>
             <th className="text-center px-2 py-2 font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Sale</th>
+            <th className="text-center px-2 py-2 font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Source</th>
             <th className="text-left px-2 py-2 font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Paid</th>
             <th className="text-left px-2 py-2 font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Due</th>
             <th className="text-left px-2 py-2 font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Started</th>
@@ -508,7 +583,7 @@ function CompletedTable({ groupedByMonth, coaches, onUpdateCoach, onUpdatePaymen
             const borderColor = mi >= 0 ? MONTH_COLORS[mi % 12] : "";
             return [
               <tr key={`header-${monthKey}`}>
-                <td colSpan={8} className={`px-4 py-2 font-bold text-xs ${barColor}`}>
+                <td colSpan={9} className={`px-4 py-2 font-bold text-xs ${barColor}`}>
                   {monthLabel} <span className="font-medium ml-1 opacity-70">({monthClients.length})</span>
                 </td>
               </tr>,
@@ -519,6 +594,9 @@ function CompletedTable({ groupedByMonth, coaches, onUpdateCoach, onUpdatePaymen
                   </td>
                   <td className="text-center px-2 py-2">
                     <span className={`text-[10px] font-semibold ${c.salesPerson === "Suzie" ? "text-pink-600" : c.salesPerson === "Alix" ? "text-sky-600" : "text-gray-300"}`}>{c.salesPerson || "—"}</span>
+                  </td>
+                  <td className="text-center px-2 py-2">
+                    <ReferralCell client={c} onEdit={() => onEditReferral(c)} />
                   </td>
                   <td className="px-2 py-2 text-gray-500 text-[10px]">{c.datePaid ? c.datePaid.split("-").reverse().join("/") : "—"}</td>
                   <td className="px-2 py-2 text-gray-500 text-[10px]">{c.dateDue ? c.dateDue.split("-").reverse().join("/") : "—"}</td>
@@ -578,7 +656,8 @@ function EditableName({ initial, onSave }: { initial: string; onSave: (name: str
 
 function AddClientForm({ coaches, onSubmit, onCancel, isPending }: {
   coaches: Array<{ id: number; name: string }>;
-  onSubmit: (data: { clientName: string; datePaid?: string; dateDue?: string; salesPerson?: string; paymentType?: string; coach?: string }) => void;
+  onSubmit: (data: { clientName: string; datePaid?: string; dateDue?: string; salesPerson?: string; paymentType?: string; coach?: string;
+    leadSource?: LeadSource; referredBy?: string; referrerRelation?: string; referrerType?: string }) => void;
   onCancel: () => void;
   isPending: boolean;
 }) {
@@ -588,6 +667,7 @@ function AddClientForm({ coaches, onSubmit, onCancel, isPending }: {
   const [salesPerson, setSalesPerson] = useState("Suzie");
   const [paymentType, setPaymentType] = useState("subscription");
   const [coach, setCoach] = useState("");
+  const [referral, setReferral] = useState<ReferralData>({ leadSource: "", referredBy: "", referrerRelation: "", referrerType: "" });
 
   const inputCls = "px-3 py-2 rounded-lg bg-white border border-gray-200 text-gray-900 text-sm focus:outline-none focus:border-violet-400 focus:ring-1 focus:ring-violet-400/30";
   const labelCls = "text-[10px] text-gray-500 font-semibold uppercase tracking-wider";
@@ -618,14 +698,161 @@ function AddClientForm({ coaches, onSubmit, onCancel, isPending }: {
           {coaches.filter(c => !isRetiredCoach(c.name)).map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
         </select>
       </label>
+      <div className="col-span-3 border-t border-gray-100 pt-3">
+        <ReferralFields value={referral} onChange={setReferral} inputCls={inputCls} labelCls={labelCls} />
+      </div>
       <div className="col-span-3 flex gap-2 justify-end pt-1">
         <button onClick={onCancel} className="px-4 py-2 text-sm text-gray-400 hover:text-gray-600 transition-colors">Cancel</button>
-        <button onClick={() => name.trim() && onSubmit({ clientName: name.trim(), datePaid: datePaid || undefined, dateDue: dateDue || undefined, salesPerson: salesPerson || undefined, paymentType: paymentType || undefined, coach: coach || undefined })}
+        <button onClick={() => name.trim() && onSubmit({ clientName: name.trim(), datePaid: datePaid || undefined, dateDue: dateDue || undefined, salesPerson: salesPerson || undefined, paymentType: paymentType || undefined, coach: coach || undefined,
+          ...(referral.leadSource ? { leadSource: referral.leadSource } : {}),
+          ...(referral.leadSource === "referral" ? { referredBy: referral.referredBy.trim() || undefined, referrerRelation: referral.referrerRelation.trim() || undefined, referrerType: referral.referrerType || undefined } : {}) })}
           disabled={!name.trim() || isPending}
           className="px-5 py-2 rounded-lg bg-violet-600 text-white text-sm font-semibold hover:bg-violet-700 transition-colors disabled:opacity-40 shadow-sm">
           {isPending ? "Adding..." : "Add Client"}
         </button>
       </div>
+    </div>
+  );
+}
+
+// ─── Referral components ────────────────────────────────────────────────────
+
+function ReferralFields({ value, onChange, inputCls, labelCls }: {
+  value: ReferralData; onChange: (v: ReferralData) => void; inputCls: string; labelCls: string;
+}) {
+  const set = (patch: Partial<ReferralData>) => onChange({ ...value, ...patch });
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-1">
+        <span className={labelCls}>Source</span>
+        <div className="grid grid-cols-4 gap-1.5">
+          {LEAD_SOURCES.map(ls => (
+            <button key={ls.key} type="button" onClick={() => set({ leadSource: value.leadSource === ls.key ? "" : ls.key })}
+              className={`px-2 py-2 rounded-lg border text-xs font-semibold transition-colors ${value.leadSource === ls.key ? ls.on : ls.cls}`}>
+              {ls.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {value.leadSource === "referral" && (
+        <div className="grid grid-cols-3 gap-3">
+          <label className="col-span-3 flex flex-col gap-1"><span className={labelCls}>Referred by (name)</span>
+            <input value={value.referredBy} onChange={e => set({ referredBy: e.target.value })} placeholder="Who referred them?" className={inputCls} autoFocus />
+          </label>
+          <label className="col-span-3 sm:col-span-2 flex flex-col gap-1"><span className={labelCls}>Relation to client</span>
+            <input list="referral-relations" value={value.referrerRelation} onChange={e => set({ referrerRelation: e.target.value })}
+              placeholder="e.g. Friend, Sister, Partner" className={inputCls} />
+            <datalist id="referral-relations">{REFERRAL_RELATIONS.map(r => <option key={r} value={r} />)}</datalist>
+          </label>
+          <label className="col-span-3 sm:col-span-1 flex flex-col gap-1"><span className={labelCls}>Referrer is</span>
+            <select value={value.referrerType} onChange={e => set({ referrerType: e.target.value })} className={inputCls}>
+              <option value="">—</option>
+              {REFERRER_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+            </select>
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ReferralEditor({ initial, onSave, onCancel }: {
+  initial: ReferralData; onSave: (r: ReferralData) => void; onCancel: () => void;
+}) {
+  const [value, setValue] = useState<ReferralData>(initial);
+  const inputCls = "px-3 py-2 rounded-lg bg-white border border-gray-200 text-gray-900 text-sm focus:outline-none focus:border-violet-400 focus:ring-1 focus:ring-violet-400/30";
+  const labelCls = "text-[10px] text-gray-500 font-semibold uppercase tracking-wider";
+  return (
+    <div className="flex flex-col gap-4">
+      <ReferralFields value={value} onChange={setValue} inputCls={inputCls} labelCls={labelCls} />
+      <div className="flex justify-end gap-2">
+        <button onClick={onCancel} className="px-4 py-2 rounded-lg text-sm font-medium text-gray-500 hover:bg-gray-100 transition-colors">Cancel</button>
+        <button onClick={() => onSave(value)} className="px-4 py-2 rounded-lg text-sm font-semibold text-white bg-violet-600 hover:bg-violet-700 transition-colors">Save</button>
+      </div>
+    </div>
+  );
+}
+
+function ReferralCell({ client, onEdit }: { client: any; onEdit: () => void }) {
+  const src = LEAD_SOURCES.find(ls => ls.key === client.leadSource);
+  if (!src) {
+    return (
+      <button onClick={onEdit} title="Set source"
+        className="px-2 py-1 rounded text-[10px] font-medium bg-red-50 border border-red-300 text-red-400 hover:border-red-400 transition-all">—</button>
+    );
+  }
+  if (src.key !== "referral") {
+    return (
+      <button onClick={onEdit} className={`px-2 py-1 rounded text-[10px] font-semibold border transition-colors ${src.cls}`}>{src.label}</button>
+    );
+  }
+  const tip = [client.referredBy && `Referred by ${client.referredBy}`, client.referrerRelation, client.referrerType].filter(Boolean).join(" · ");
+  return (
+    <button onClick={onEdit} title={tip || "Referral"}
+      className="max-w-[150px] truncate px-2 py-1 rounded text-[10px] font-semibold bg-teal-50 text-teal-700 border border-teal-200 hover:bg-teal-100 transition-colors">
+      🤝 {referralLabel(client)}
+    </button>
+  );
+}
+
+function ReferralSummary({ salesStats }: { salesStats: any[] }) {
+  // Group all referrals by year, then by referrer name (case-insensitive).
+  const years = useMemo(() => {
+    const out: Record<string, Record<string, { name: string; clients: string[]; relations: Set<string>; types: Set<string> }>> = {};
+    for (const row of salesStats) {
+      for (const r of row.referrals ?? []) {
+        const y = row.month.slice(0, 4);
+        const name = (r.referredBy || "Unknown").trim();
+        const key = name.toLowerCase();
+        out[y] ??= {};
+        out[y][key] ??= { name, clients: [], relations: new Set(), types: new Set() };
+        out[y][key].clients.push(r.client);
+        if (r.relation) out[y][key].relations.add(r.relation);
+        if (r.referrerType) out[y][key].types.add(r.referrerType);
+      }
+    }
+    return Object.entries(out).sort((a, b) => b[0].localeCompare(a[0]));
+  }, [salesStats]);
+  const [year, setYear] = useState<string | null>(null);
+  if (years.length === 0) return null;
+  const activeYear = year && years.some(([y]) => y === year) ? year : years[0][0];
+  const referrers = Object.values(years.find(([y]) => y === activeYear)![1]).sort((a, b) => b.clients.length - a.clients.length);
+  const total = referrers.reduce((n, r) => n + r.clients.length, 0);
+  return (
+    <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-x-auto -mx-6 px-0 sm:mx-0 mb-4">
+      <div className="flex items-center justify-between px-4 py-2.5 bg-teal-50/60 border-b border-gray-200">
+        <span className="text-xs font-bold text-teal-800">🤝 Referrals {activeYear}: {total}</span>
+        {years.length > 1 && (
+          <div className="flex gap-1">
+            {years.map(([y]) => (
+              <button key={y} onClick={() => setYear(y)}
+                className={`px-2 py-0.5 rounded text-[10px] font-semibold ${y === activeYear ? "bg-teal-600 text-white" : "text-teal-700 hover:bg-teal-100"}`}>{y}</button>
+            ))}
+          </div>
+        )}
+      </div>
+      <table className="text-xs w-full">
+        <thead>
+          <tr className="bg-gray-50 border-b border-gray-200">
+            <th className="text-left px-4 py-2 font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Referred by</th>
+            <th className="text-center px-3 py-2 font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Count</th>
+            <th className="text-left px-3 py-2 font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Referrer is</th>
+            <th className="text-left px-3 py-2 font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Clients referred</th>
+          </tr>
+        </thead>
+        <tbody>
+          {referrers.map((r, idx) => (
+            <tr key={r.name} className={`${idx % 2 === 0 ? "bg-white" : "bg-gray-50/50"} border-b border-gray-100`}>
+              <td className="px-4 py-2 font-semibold text-gray-800">{r.name}</td>
+              <td className="text-center px-3 py-2 font-bold text-teal-700">{r.clients.length}</td>
+              <td className="px-3 py-2 text-gray-500 text-[10px]">{[...r.types].join(", ") || "—"}</td>
+              <td className="px-3 py-2 text-gray-600 text-[10px]">
+                {r.clients.join(", ")}{r.relations.size ? <span className="text-gray-400"> ({[...r.relations].join(", ")})</span> : null}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

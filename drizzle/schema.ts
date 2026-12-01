@@ -322,6 +322,13 @@ export const onboardingClients = mysqlTable("onboarding_clients", {
   assignedDay: mysqlEnum("assignedDay", ["monday", "tuesday", "wednesday", "thursday", "friday"]),
   paymentType: mysqlEnum("paymentType", ["subscription", "upfront"]).default("subscription"),
   salesPerson: varchar("salesPerson", { length: 64 }),
+  // Lead source — where the client came from: marketing | organic | referral | returning.
+  // For referrals: who referred them, how they know each other, and whether the
+  // referrer is a current/past client etc.
+  leadSource: varchar("leadSource", { length: 32 }),
+  referredBy: varchar("referredBy", { length: 256 }),
+  referrerRelation: varchar("referrerRelation", { length: 128 }),
+  referrerType: varchar("referrerType", { length: 64 }),
   notes: text("notes"),
   cancelledAt: datetime("cancelledAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),

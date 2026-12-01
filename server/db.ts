@@ -62,11 +62,15 @@ export async function ensureCurrentColumns(): Promise<void> {
       { name: "currentRating", ddl: "ADD COLUMN `currentRating` varchar(16) NULL" },
       { name: "currentNote", ddl: "ADD COLUMN `currentNote` text NULL" },
       { name: "currentWeek", ddl: "ADD COLUMN `currentWeek` int NULL" },
+      { name: "leadSource", ddl: "ADD COLUMN `leadSource` varchar(32) NULL" },
+      { name: "referredBy", ddl: "ADD COLUMN `referredBy` varchar(256) NULL" },
+      { name: "referrerRelation", ddl: "ADD COLUMN `referrerRelation` varchar(128) NULL" },
+      { name: "referrerType", ddl: "ADD COLUMN `referrerType` varchar(64) NULL" },
     ];
     const missing = needed.filter(n => !existing.has(n.name));
     if (missing.length === 0) return;
     await conn.query("ALTER TABLE `onboarding_clients` " + missing.map(m => m.ddl).join(", "));
-    console.log(`[schema] added Current columns: ${missing.map(m => m.name).join(", ")}`);
+    console.log(`[schema] added onboarding columns: ${missing.map(m => m.name).join(", ")}`);
   } catch (err) {
     console.error("[schema] ensureCurrentColumns failed (non-fatal):", err);
   } finally {

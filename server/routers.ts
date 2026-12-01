@@ -4219,7 +4219,7 @@ const milestonesRouter = t.router({
         generalWeek: (c as any).currentWeek ?? null,
       };
     }).filter(c => {
-      if (c.weekNumber == null || c.weekNumber <= 0 || c.weekNumber > 17) return false;
+      if (c.weekNumber == null || c.weekNumber <= 0 || c.weekNumber > 26) return false; // show clients up to week 26
       // Drop clients who are no longer on the roster (finished/gone) — but only
       // when we successfully fetched their coach's roster. Otherwise we'd
       // accidentally hide active clients during a Sheets API hiccup.

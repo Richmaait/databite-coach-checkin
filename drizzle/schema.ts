@@ -329,6 +329,8 @@ export const onboardingClients = mysqlTable("onboarding_clients", {
   referredBy: varchar("referredBy", { length: 256 }),
   referrerRelation: varchar("referrerRelation", { length: 128 }),
   referrerType: varchar("referrerType", { length: 64 }),
+  // Returning clients: the date they finished their previous stint (YYYY-MM-DD).
+  returningFinishedAt: varchar("returningFinishedAt", { length: 10 }),
   notes: text("notes"),
   cancelledAt: datetime("cancelledAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),

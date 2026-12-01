@@ -52,7 +52,8 @@ type LeadSource = typeof LEAD_SOURCES[number]["key"];
 const REFERRAL_RELATIONS = ["Friend", "Family", "Partner", "Work colleague", "Gym / training friend", "Other"];
 const REFERRER_TYPES = ["Current client", "Past client", "Coach / staff", "Not a client"];
 
-type ReferralData = { leadSource: LeadSource | ""; referredBy: string; referrerRelation: string; referrerType: string };
+type ReferralData = { leadSource: LeadSource | ""; referredBy: string; referrerRelation: string; referrerType: string; returningFinishedAt: string };
+const auDate = (d?: string | null) => (d ? d.split("-").reverse().join("/") : "");
 
 function referralLabel(c: any): string {
   if (c?.leadSource !== "referral") return "";
@@ -220,6 +221,7 @@ export default function Onboarding() {
                     referredBy: referralClient.referredBy || "",
                     referrerRelation: referralClient.referrerRelation || "",
                     referrerType: referralClient.referrerType || "",
+                    returningFinishedAt: referralClient.returningFinishedAt || "",
                   }}
                   onCancel={() => setReferralClient(null)}
                   onSave={(r) => {
@@ -231,6 +233,7 @@ export default function Onboarding() {
                         referrerRelation: r.referrerRelation || null,
                         referrerType: r.referrerType || null,
                       } : {}),
+                      ...(r.leadSource === "returning" ? { returningFinishedAt: r.returningFinishedAt || null } : {}),
                     });
                     setReferralClient(null);
                   }} />
@@ -657,7 +660,7 @@ function EditableName({ initial, onSave }: { initial: string; onSave: (name: str
 function AddClientForm({ coaches, onSubmit, onCancel, isPending }: {
   coaches: Array<{ id: number; name: string }>;
   onSubmit: (data: { clientName: string; datePaid?: string; dateDue?: string; salesPerson?: string; paymentType?: string; coach?: string;
-    leadSource?: LeadSource; referredBy?: string; referrerRelation?: string; referrerType?: string }) => void;
+    leadSource?: LeadSource; returningFinishedAt?: string; referredBy?: string; referrerRelation?: string; referrerType?: string }) => void;
   onCancel: () => void;
   isPending: boolean;
 }) {
@@ -667,7 +670,7 @@ function AddClientForm({ coaches, onSubmit, onCancel, isPending }: {
   const [salesPerson, setSalesPerson] = useState("Suzie");
   const [paymentType, setPaymentType] = useState("subscription");
   const [coach, setCoach] = useState("");
-  const [referral, setReferral] = useState<ReferralData>({ leadSource: "", referredBy: "", referrerRelation: "", referrerType: "" });
+  const [referral, setReferral] = useState<ReferralData>({ leadSource: "", referredBy: "", referrerRelation: "", referrerType: "", returningFinishedAt: "" });
 
   const inputCls = "px-3 py-2 rounded-lg bg-white border border-gray-200 text-gray-900 text-sm focus:outline-none focus:border-violet-400 focus:ring-1 focus:ring-violet-400/30";
   const labelCls = "text-[10px] text-gray-500 font-semibold uppercase tracking-wider";
@@ -705,6 +708,7 @@ function AddClientForm({ coaches, onSubmit, onCancel, isPending }: {
         <button onClick={onCancel} className="px-4 py-2 text-sm text-gray-400 hover:text-gray-600 transition-colors">Cancel</button>
         <button onClick={() => name.trim() && onSubmit({ clientName: name.trim(), datePaid: datePaid || undefined, dateDue: dateDue || undefined, salesPerson: salesPerson || undefined, paymentType: paymentType || undefined, coach: coach || undefined,
           ...(referral.leadSource ? { leadSource: referral.leadSource } : {}),
+          ...(referral.leadSource === "returning" && referral.returningFinishedAt ? { returningFinishedAt: referral.returningFinishedAt } : {}),
           ...(referral.leadSource === "referral" ? { referredBy: referral.referredBy.trim() || undefined, referrerRelation: referral.referrerRelation.trim() || undefined, referrerType: referral.referrerType || undefined } : {}) })}
           disabled={!name.trim() || isPending}
           className="px-5 py-2 rounded-lg bg-violet-600 text-white text-sm font-semibold hover:bg-violet-700 transition-colors disabled:opacity-40 shadow-sm">
@@ -734,6 +738,12 @@ function ReferralFields({ value, onChange, inputCls, labelCls }: {
           ))}
         </div>
       </div>
+      {value.leadSource === "returning" && (
+        <label className="flex flex-col gap-1 max-w-[220px]"><span className={labelCls}>Finished (previous program)</span>
+          <input type="date" value={value.returningFinishedAt} onChange={e => set({ returningFinishedAt: e.target.value })}
+            onClick={e => (e.target as HTMLInputElement).showPicker?.()} className={`${inputCls} cursor-pointer`} />
+        </label>
+      )}
       {value.leadSource === "referral" && (
         <div className="grid grid-cols-3 gap-3">
           <label className="col-span-3 flex flex-col gap-1"><span className={labelCls}>Referred by (name)</span>
@@ -783,7 +793,10 @@ function ReferralCell({ client, onEdit }: { client: any; onEdit: () => void }) {
   }
   if (src.key !== "referral") {
     return (
-      <button onClick={onEdit} className={`px-2 py-1 rounded text-[10px] font-semibold border transition-colors ${src.cls}`}>{src.label}</button>
+      <button onClick={onEdit} title={src.key === "returning" && client.returningFinishedAt ? `Finished ${auDate(client.returningFinishedAt)}` : undefined}
+        className={`px-2 py-1 rounded text-[10px] font-semibold border transition-colors ${src.cls}`}>
+        {src.label}{src.key === "returning" && client.returningFinishedAt ? ` · fin. ${auDate(client.returningFinishedAt)}` : ""}
+      </button>
     );
   }
   const tip = [client.referredBy && `Referred by ${client.referredBy}`, client.referrerRelation, client.referrerType].filter(Boolean).join(" · ");

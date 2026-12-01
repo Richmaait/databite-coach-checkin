@@ -3766,6 +3766,7 @@ const onboardingRouter = t.router({
       referredBy: z.string().optional(),
       referrerRelation: z.string().optional(),
       referrerType: z.string().optional(),
+      returningFinishedAt: z.string().optional(),
       notes: z.string().optional(),
     }))
     .mutation(async ({ input }) => {
@@ -3781,6 +3782,7 @@ const onboardingRouter = t.router({
         referredBy: input.leadSource === "referral" ? (input.referredBy?.trim() || null) : null,
         referrerRelation: input.leadSource === "referral" ? (input.referrerRelation?.trim() || null) : null,
         referrerType: input.leadSource === "referral" ? (input.referrerType?.trim() || null) : null,
+        returningFinishedAt: input.leadSource === "returning" ? (input.returningFinishedAt || null) : null,
         paymentType,
         // Upfront = paid in full = no subscription risk → auto-tick the subscription column
         // so coaches see at a glance which clients don't need a recurring payment chase.
@@ -3814,6 +3816,7 @@ const onboardingRouter = t.router({
       referredBy: z.string().nullable().optional(),
       referrerRelation: z.string().nullable().optional(),
       referrerType: z.string().nullable().optional(),
+      returningFinishedAt: z.string().nullable().optional(),
       notes: z.string().nullable().optional(),
       status: z.enum(["onboarding", "active", "cancelled"]).optional(),
     }))
@@ -3841,6 +3844,8 @@ const onboardingRouter = t.router({
       if (fields.referredBy !== undefined) update.referredBy = fields.referredBy?.trim() || null;
       if (fields.referrerRelation !== undefined) update.referrerRelation = fields.referrerRelation?.trim() || null;
       if (fields.referrerType !== undefined) update.referrerType = fields.referrerType?.trim() || null;
+      if (fields.returningFinishedAt !== undefined) update.returningFinishedAt = fields.returningFinishedAt || null;
+      if (fields.leadSource !== undefined && fields.leadSource !== "returning") update.returningFinishedAt = null;
       // Switching away from "referral" clears the referrer details so they can't go stale.
       if (fields.leadSource !== undefined && fields.leadSource !== "referral") {
         update.referredBy = null; update.referrerRelation = null; update.referrerType = null;

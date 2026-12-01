@@ -66,6 +66,7 @@ export async function ensureCurrentColumns(): Promise<void> {
       { name: "referredBy", ddl: "ADD COLUMN `referredBy` varchar(256) NULL" },
       { name: "referrerRelation", ddl: "ADD COLUMN `referrerRelation` varchar(128) NULL" },
       { name: "referrerType", ddl: "ADD COLUMN `referrerType` varchar(64) NULL" },
+      { name: "returningFinishedAt", ddl: "ADD COLUMN `returningFinishedAt` varchar(10) NULL" },
     ];
     const missing = needed.filter(n => !existing.has(n.name));
     if (missing.length === 0) return;

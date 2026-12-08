@@ -253,7 +253,6 @@ export default function Onboarding() {
                     {LEAD_SOURCES.map(ls => (
                       <th key={ls.key} className="text-center px-3 py-2.5 font-semibold text-gray-500 uppercase tracking-wider text-[10px] border-l border-gray-200">{ls.label}</th>
                     ))}
-                    <th className="text-left px-3 py-2.5 font-semibold text-teal-600 uppercase tracking-wider text-[10px] border-l border-gray-200 bg-teal-50/40">Referred by</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -268,17 +267,12 @@ export default function Onboarding() {
                         {LEAD_SOURCES.map(ls => (
                           <td key={ls.key} className="text-center px-3 py-2 font-semibold text-gray-700 border-l border-gray-100">{row.bySource?.[ls.key] || "—"}</td>
                         ))}
-                        <td className="px-3 py-2 border-l border-gray-100 bg-teal-50/20 text-[10px] text-teal-700 whitespace-normal">
-                          {row.referrals?.length
-                            ? row.referrals.map((r: any) => `${r.client} ← ${r.referredBy || "?"}`).join(", ")
-                            : <span className="text-gray-300">—</span>}
-                        </td>
                       </tr>
                     );
                   })}
                   {salesStats.length > 5 && (
                     <tr>
-                      <td colSpan={8} className="text-center py-2">
+                      <td colSpan={7} className="text-center py-2">
                         <button onClick={() => setShowAllMonths(!showAllMonths)}
                           className="text-[10px] font-semibold text-violet-600 hover:text-violet-800 transition-colors">
                           {showAllMonths ? "Show less" : `Show all ${salesStats.length} months`}

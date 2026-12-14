@@ -1930,6 +1930,13 @@ const clientCheckinsRouter = t.router({
       const filtered = isAdmin ? rows : rows.filter(r => !HIDDEN_COACH_NAMES.includes(r.coachName));
       // How each completion was marked: 'claude' (automatic), 'live' or null (manual).
       const sources = await getCompletionSources(input.weekStart);
+      // Who ticked each one off (names only), so manual marks can be reviewed.
+      const markerIds = [...new Set(filtered.filter(r => r.completedAt).map(r => r.completedByUserId ?? 0).filter(id => id > 0))];
+      const markerNames = new Map<number, string>();
+      if (markerIds.length > 0) {
+        const markers = await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, markerIds));
+        for (const m of markers) if (m.name) markerNames.set(m.id, m.name);
+      }
       return filtered.map((r) => ({
         id: r.id,
         coachId: r.coachId,
@@ -1940,6 +1947,7 @@ const clientCheckinsRouter = t.router({
         completedAt: r.completedAt,
         completedByUserId: r.completedByUserId,
         completedVia: r.completedAt ? sources.get(r.id) ?? null : null,
+        completedByName: r.completedAt ? markerNames.get(r.completedByUserId ?? 0) ?? null : null,
         clientSubmitted: r.clientSubmitted,
         clientSubmittedAt: r.clientSubmittedAt,
       }));

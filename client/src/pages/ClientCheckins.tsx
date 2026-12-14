@@ -477,6 +477,39 @@ export default function ClientCheckins() {
     return countCompletionSources(rows);
   }, [roster, localCompleted, localSource]);
 
+  // The check-ins behind the "Manual override" count: who, which day, and who ticked it off.
+  const [manualListOpen, setManualListOpen] = useState(false);
+  const manualList = useMemo(() => {
+    const details = new Map<string, { completedAt: Date | string | null; completedByName: string | null }>();
+    for (const s of weekStatuses ?? []) {
+      if (effectiveCoachId && s.coachId !== effectiveCoachId) continue;
+      details.set(`${s.clientName}|${s.dayOfWeek}`, { completedAt: s.completedAt, completedByName: s.completedByName });
+    }
+    const out: Array<{ clientName: string; day: DayKey; completedAt: Date | string | null; completedByName: string | null }> = [];
+    if (!roster) return out;
+    for (const day of DAYS) {
+      for (const name of (roster[day] ?? [])) {
+        const key = `${name}|${day}`;
+        if (!localCompleted.has(key)) continue;
+        if (classifyCompletion(localSource.get(key)) !== "manual") continue;
+        const d = details.get(key);
+        out.push({
+          clientName: name.replace(/\s*(UPFRONT|DEC\s*OFFER)\s*[-–—]\s*\d{1,2}[\s/.-]+\w+[\s/.-]*\d{0,4}/gi, "").trim(),
+          day,
+          completedAt: d?.completedAt ?? null,
+          completedByName: d?.completedByName ?? null,
+        });
+      }
+    }
+    return out;
+  }, [roster, weekStatuses, effectiveCoachId, localCompleted, localSource]);
+
+  function openManualList() {
+    // Reload from the server so the names and times shown are current.
+    utils.clientCheckins.getWeekStatusAll.invalidate();
+    setManualListOpen(true);
+  }
+
   // ── Mutations ──────────────────────────────────────────────────────────────
 
   const markCompleteMutation = trpc.clientCheckins.markComplete.useMutation({
@@ -913,16 +946,21 @@ export default function ClientCheckins() {
                   <div className="text-2xl font-bold text-white/90 -mt-0.5">{sourceCounts.live}</div>
                 </div>
               </div>
-              <div
-                className="glass rounded-2xl px-6 py-4 flex items-center gap-3.5"
-                title="Ticked off by hand: no email was sent through Claude and it wasn't marked as a live call."
+              <button
+                type="button"
+                onClick={openManualList}
+                className="glass rounded-2xl px-6 py-4 flex items-center gap-3.5 text-left hover:bg-white/10 transition-all cursor-pointer"
+                title="Ticked off by hand: no email was sent through Claude and it wasn't marked as a live call. Click to see who."
               >
                 <div className="w-3 h-3 rounded-full bg-amber-400"></div>
                 <div>
-                  <div className="text-xs text-white/40 uppercase tracking-wider font-medium">Manual override</div>
+                  <div className="text-xs text-white/40 uppercase tracking-wider font-medium flex items-center gap-1.5">
+                    Manual override
+                    <svg className="w-3 h-3 text-white/40" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+                  </div>
                   <div className={`text-2xl font-bold -mt-0.5 ${sourceCounts.manual > 0 ? "text-amber-300" : "text-white/90"}`}>{sourceCounts.manual}</div>
                 </div>
-              </div>
+              </button>
             </div>
           )}
           {/* ── Tab Toggle — centered, wider ───────────────────────────── */}
@@ -1704,6 +1742,54 @@ export default function ClientCheckins() {
                 ? "Saving..."
                 : "Mark Complete"}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── Manual Override List Dialog ─────────────────────────────────────── */}
+      <Dialog open={manualListOpen} onOpenChange={setManualListOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Manual overrides ({manualList.length})</DialogTitle>
+            <DialogDescription>
+              Check-ins on <strong>{effectiveCoachName}</strong>&apos;s roster this week that were
+              ticked off by hand. No email went out through Claude and they
+              weren&apos;t marked as a live call.
+            </DialogDescription>
+          </DialogHeader>
+          {manualList.length === 0 ? (
+            <p className="text-sm text-white/50 py-4 text-center">No manual overrides this week.</p>
+          ) : (
+            <div className="max-h-[55vh] overflow-y-auto space-y-2 pr-1">
+              {DAYS.filter((day) => manualList.some((m) => m.day === day)).map((day) => (
+                <div key={day}>
+                  <div className="text-[11px] uppercase tracking-wider font-semibold text-white/40 mb-1.5 mt-2">
+                    {DAY_LABELS[day]} ({manualList.filter((m) => m.day === day).length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {manualList.filter((m) => m.day === day).map((m) => (
+                      <div key={`${m.clientName}|${m.day}`} className="glass rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-2 h-2 rounded-full bg-amber-400 shrink-0"></div>
+                          <span className="text-sm font-medium text-white/85 break-words min-w-0">{m.clientName}</span>
+                        </div>
+                        <div className="text-[11px] text-white/45 text-right shrink-0 leading-tight">
+                          <div>{m.completedByName ? `by ${m.completedByName}` : "marked by hand"}</div>
+                          {m.completedAt && (
+                            <div>
+                              {new Date(m.completedAt).toLocaleString("en-AU", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setManualListOpen(false)}>Close</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -51,7 +51,8 @@ import { computeCoachWeekStats, engagementPct } from "./engagementStats";
 import { fetchOnboardingClients } from "./onboardingUtils";
 import { sendSlackDM } from "./slackReminders";
 import { getTodayMelbourne, getMonday, getDayKey, addDays } from "./melbourneDates";
-import { getWeekRosterForCoach, markCheckinComplete, undoCheckinComplete } from "./rosterService";
+import { getWeekRosterForCoach, markCheckinComplete, undoCheckinComplete, getCompletionSources, getCheckinSource, setCheckinLive } from "./rosterService";
+import { canUndoInApp } from "../shared/completionSource";
 
 // Re-export fetchRosterForCoach under the alias used by weeklySummaryPdfRoute
 export { fetchRosterForCoach as fetchCoachRoster } from "./rosterUtils";
@@ -1684,11 +1685,33 @@ const clientCheckinsRouter = t.router({
         clientName: z.string(),
         dayOfWeek: z.enum(["monday", "tuesday", "wednesday", "thursday", "friday"]),
         weekStart: z.string(),
+        /** True when the check-in was done on a live call. */
+        live: z.boolean().optional(),
       }),
     )
     .mutation(async ({ input, ctx }) => {
       // Shared with the Claude connector — see server/rosterService.ts
-      return markCheckinComplete(input, ctx.user.id);
+      const { live, ...key } = input;
+      return markCheckinComplete(key, ctx.user.id, { live: live === true });
+    }),
+
+  /**
+   * Switch a completed check-in between "live call" and "manual".
+   * Automatic marks (made by the Claude connector) are locked.
+   */
+  setLive: protectedProcedure
+    .input(
+      z.object({
+        coachId: z.number(),
+        clientName: z.string(),
+        dayOfWeek: z.enum(["monday", "tuesday", "wednesday", "thursday", "friday"]),
+        weekStart: z.string(),
+        live: z.boolean(),
+      }),
+    )
+    .mutation(async ({ input }) => {
+      const { live, ...key } = input;
+      return setCheckinLive(key, live);
     }),
 
   /** Undo a completion. */
@@ -1701,7 +1724,21 @@ const clientCheckinsRouter = t.router({
         weekStart: z.string(),
       }),
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
+      // An automatic mark (made when the check-in email was sent) is locked in
+      // the app for everyone except an admin.
+      let current: Awaited<ReturnType<typeof getCheckinSource>> = null;
+      try {
+        current = await getCheckinSource(input);
+      } catch {
+        // Label columns not readable — treat as an unlabelled mark.
+      }
+      if (current?.completed && !canUndoInApp(current.completedVia, ctx.user.role === "admin")) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "This check-in was marked automatically when the email was sent. It can't be undone here.",
+        });
+      }
       // Shared with the Claude connector — see server/rosterService.ts
       return undoCheckinComplete(input);
     }),
@@ -1891,6 +1928,8 @@ const clientCheckinsRouter = t.router({
       // Non-admins never see hidden coach data
       const isAdmin = ctx.user?.role === "admin";
       const filtered = isAdmin ? rows : rows.filter(r => !HIDDEN_COACH_NAMES.includes(r.coachName));
+      // How each completion was marked: 'claude' (automatic), 'live' or null (manual).
+      const sources = await getCompletionSources(input.weekStart);
       return filtered.map((r) => ({
         id: r.id,
         coachId: r.coachId,
@@ -1900,6 +1939,7 @@ const clientCheckinsRouter = t.router({
         weekStart: r.weekStart,
         completedAt: r.completedAt,
         completedByUserId: r.completedByUserId,
+        completedVia: r.completedAt ? sources.get(r.id) ?? null : null,
         clientSubmitted: r.clientSubmitted,
         clientSubmittedAt: r.clientSubmittedAt,
       }));

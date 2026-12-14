@@ -16,6 +16,7 @@ import { fetchRosterForCoach, fetchRawRosterForCoach, type DayKey } from "./rost
 import { DAYS } from "../shared/const";
 import { coaches, clientCheckIns, rosterClientStarts, rosterDayOverrides } from "../drizzle/schema";
 import { getTodayMelbourne, getMonday } from "./melbourneDates";
+import { VIA_LIVE, decideLiveChange, normaliseVia } from "../shared/completionSource";
 
 /** Require db or throw. */
 async function requireDb() {
@@ -144,10 +145,18 @@ export type CheckinKey = {
   weekStart: string;
 };
 
-/** Mark a client check-in as completed. */
+/**
+ * Mark a client check-in as completed.
+ *
+ * `options.live` labels the mark as a live call check-in. Without it the mark
+ * is a plain manual one. This function can never label a mark as automatic:
+ * only recordConnectorCompletion does that, and only the Claude connector
+ * calls it.
+ */
 export async function markCheckinComplete(
   input: CheckinKey & { coachName: string },
   completedByUserId: number,
+  options: { live?: boolean } = {},
 ): Promise<{ id: number }> {
   const db = await requireDb();
 
@@ -165,6 +174,11 @@ export async function markCheckinComplete(
     )
     .limit(1);
 
+  let id: number;
+  // Already complete (for example Claude marked it while this page was open):
+  // the label it already carries stays as it is.
+  const wasComplete = existing.length > 0 && existing[0].completedAt != null;
+
   if (existing.length > 0) {
     await db
       .update(clientCheckIns)
@@ -173,19 +187,118 @@ export async function markCheckinComplete(
         completedByUserId,
       })
       .where(eq(clientCheckIns.id, existing[0].id));
-    return { id: existing[0].id };
+    id = existing[0].id;
+  } else {
+    const [result] = await db.insert(clientCheckIns).values({
+      coachId: input.coachId,
+      coachName: input.coachName,
+      clientName: input.clientName,
+      dayOfWeek: input.dayOfWeek,
+      weekStart: input.weekStart,
+      completedAt: new Date(),
+      completedByUserId,
+    });
+    id = result.insertId;
   }
 
-  const [result] = await db.insert(clientCheckIns).values({
-    coachId: input.coachId,
-    coachName: input.coachName,
-    clientName: input.clientName,
-    dayOfWeek: input.dayOfWeek,
-    weekStart: input.weekStart,
-    completedAt: new Date(),
-    completedByUserId,
-  });
-  return { id: result.insertId };
+  if (!wasComplete) {
+    if (options.live) {
+      // Must be recorded: a live mark that silently became a manual one would
+      // be counted as an override.
+      await db.execute(sql`
+        UPDATE client_check_ins
+        SET completedVia = ${VIA_LIVE}, loomUrl = NULL, completionNote = NULL
+        WHERE id = ${id}
+      `);
+    } else {
+      // A fresh manual mark carries no label. Clear any left-over one.
+      try {
+        await db.execute(sql`
+          UPDATE client_check_ins
+          SET completedVia = NULL, loomUrl = NULL, completionNote = NULL
+          WHERE id = ${id} AND completedVia IS NOT NULL
+        `);
+      } catch {
+        // Columns not present yet — nothing to clear.
+      }
+    }
+  }
+
+  return { id };
+}
+
+/**
+ * How each check-in in a week was marked, keyed by row id. Rows with no label
+ * (manual marks) are left out.
+ */
+export async function getCompletionSources(weekStart: string): Promise<Map<number, "claude" | "live">> {
+  const out = new Map<number, "claude" | "live">();
+  const db = await requireDb();
+  try {
+    const [rows] = await db.execute(sql`
+      SELECT id, completedVia FROM client_check_ins
+      WHERE weekStart = ${weekStart} AND completedVia IS NOT NULL
+    `);
+    for (const row of rows as unknown as Array<{ id: number; completedVia: unknown }>) {
+      const via = normaliseVia(row.completedVia);
+      if (via) out.set(Number(row.id), via);
+    }
+  } catch (err) {
+    console.warn("[Roster] Could not read how check-ins were marked:", err);
+  }
+  return out;
+}
+
+/** The completion state and label of one check-in, or null if there is no row. */
+export async function getCheckinSource(
+  input: CheckinKey,
+): Promise<{ completed: boolean; completedVia: "claude" | "live" | null } | null> {
+  const db = await requireDb();
+  const [rows] = await db.execute(sql`
+    SELECT completedAt, completedVia FROM client_check_ins
+    WHERE coachId = ${input.coachId}
+      AND clientName = ${input.clientName}
+      AND dayOfWeek = ${input.dayOfWeek}
+      AND weekStart = ${input.weekStart}
+    LIMIT 1
+  `);
+  const row = (rows as unknown as Array<{ completedAt: unknown; completedVia: unknown }>)[0];
+  if (!row) return null;
+  return { completed: row.completedAt != null, completedVia: normaliseVia(row.completedVia) };
+}
+
+/**
+ * Switch a completed check-in between "live call" and "manual". An automatic
+ * mark is locked and is refused here.
+ */
+export async function setCheckinLive(
+  input: CheckinKey,
+  live: boolean,
+): Promise<{ completedVia: "live" | null }> {
+  const db = await requireDb();
+  const current = await getCheckinSource(input);
+  const decision = decideLiveChange(current ?? { completed: false, completedVia: null }, live);
+  if (!decision.allowed) {
+    throw new TRPCError({
+      code: decision.reason === "automatic" ? "FORBIDDEN" : "BAD_REQUEST",
+      message:
+        decision.reason === "automatic"
+          ? "This check-in was marked automatically when the email was sent. It can't be changed."
+          : "Mark the check-in complete first.",
+    });
+  }
+  // The WHERE repeats the lock so a mark Claude makes in between is never overwritten.
+  await db.execute(sql`
+    UPDATE client_check_ins
+    SET completedVia = ${decision.completedVia}
+    WHERE coachId = ${input.coachId}
+      AND clientName = ${input.clientName}
+      AND dayOfWeek = ${input.dayOfWeek}
+      AND weekStart = ${input.weekStart}
+      AND completedAt IS NOT NULL
+      AND (completedVia IS NULL OR completedVia <> 'claude')
+  `);
+  return { completedVia: decision.completedVia };
 }
 
 /** Undo a completion. */

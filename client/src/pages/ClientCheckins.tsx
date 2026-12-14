@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect } from "react";
 import { parseRosterTags } from "@shared/rosterTags";
+import { classifyCompletion, countCompletionSources, canUndoInApp } from "@shared/completionSource";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
 import DashboardLayout from "@/components/DashboardLayout";
@@ -294,6 +295,9 @@ export default function ClientCheckins() {
   // Local state sets (populated from mutations and initial data)
   const [localCompleted, setLocalCompleted] = useState<Set<string>>(new Set());
   const [localSubmitted, setLocalSubmitted] = useState<Set<string>>(new Set());
+  // How each completed check-in was marked: "claude" (automatic, when the email
+  // was sent), "live" (live call). No entry means a manual mark.
+  const [localSource, setLocalSource] = useState<Map<string, "claude" | "live">>(new Map());
   const [localExcused, setLocalExcused] = useState<
     Map<string, { reason: string }>
   >(new Map());
@@ -314,6 +318,7 @@ export default function ClientCheckins() {
   useEffect(() => {
     const completed = new Set<string>();
     const submitted = new Set<string>();
+    const source = new Map<string, "claude" | "live">();
     const excused = new Map<string, { reason: string }>();
 
     // Build a list of all roster client names for fuzzy matching excuses
@@ -330,7 +335,10 @@ export default function ClientCheckins() {
       for (const s of weekStatuses) {
         if (effectiveCoachId && s.coachId !== effectiveCoachId) continue;
         const key = `${s.clientName}|${s.dayOfWeek}`;
-        if (s.completedAt) completed.add(key);
+        if (s.completedAt) {
+          completed.add(key);
+          if (s.completedVia) source.set(key, s.completedVia);
+        }
         if (s.clientSubmitted) submitted.add(key);
       }
     }
@@ -352,6 +360,7 @@ export default function ClientCheckins() {
 
     setLocalCompleted(completed);
     setLocalSubmitted(submitted);
+    setLocalSource(source);
     setLocalExcused(excused);
   }, [weekStatuses, weekExcuses, effectiveCoachId, weekStart, roster]);
 
@@ -453,16 +462,63 @@ export default function ClientCheckins() {
       .find((s) => s.coachId === effectiveCoachId) ?? null;
   }, [weeklyStats, effectiveCoachId]);
 
+  // How this roster's completed check-ins were marked this week:
+  // automatically (email sent through Claude), as a live call, or by hand.
+  const sourceCounts = useMemo(() => {
+    const rows: Array<{ completed: boolean; completedVia: string | undefined }> = [];
+    if (roster) {
+      for (const day of DAYS) {
+        for (const name of (roster[day] ?? [])) {
+          const key = `${name}|${day}`;
+          rows.push({ completed: localCompleted.has(key), completedVia: localSource.get(key) });
+        }
+      }
+    }
+    return countCompletionSources(rows);
+  }, [roster, localCompleted, localSource]);
+
   // ── Mutations ──────────────────────────────────────────────────────────────
 
   const markCompleteMutation = trpc.clientCheckins.markComplete.useMutation({
     onSuccess: (_data, variables) => {
       const key = `${variables.clientName}|${variables.dayOfWeek}`;
       setLocalCompleted((prev) => new Set(prev).add(key));
+      setLocalSource((prev) => {
+        const next = new Map(prev);
+        if (variables.live) next.set(key, "live");
+        else next.delete(key);
+        return next;
+      });
       utils.clientCheckins.getRosterWeeklyStats.invalidate();
-      toast.success(`Marked ${variables.clientName} as completed`);
+      toast.success(
+        variables.live
+          ? `Marked ${variables.clientName} as a live call check-in`
+          : `Marked ${variables.clientName} as completed`,
+      );
     },
     onError: (e) => toast.error(e.message),
+  });
+
+  const setLiveMutation = trpc.clientCheckins.setLive.useMutation({
+    onSuccess: (data, variables) => {
+      const key = `${variables.clientName}|${variables.dayOfWeek}`;
+      setLocalSource((prev) => {
+        const next = new Map(prev);
+        if (data.completedVia === "live") next.set(key, "live");
+        else next.delete(key);
+        return next;
+      });
+      toast.success(
+        data.completedVia === "live"
+          ? `${variables.clientName} marked as a live call`
+          : `${variables.clientName} is no longer marked as a live call`,
+      );
+    },
+    onError: (e) => {
+      // Most likely Claude marked it in the meantime — reload what the server has.
+      utils.clientCheckins.getWeekStatusAll.invalidate();
+      toast.error(e.message);
+    },
   });
 
   const [bulkCompleteDialog, setBulkCompleteDialog] = useState(false);
@@ -536,10 +592,18 @@ export default function ClientCheckins() {
         next.delete(key);
         return next;
       });
+      setLocalSource((prev) => {
+        const next = new Map(prev);
+        next.delete(key);
+        return next;
+      });
       utils.clientCheckins.getRosterWeeklyStats.invalidate();
       toast.success(`Undid completion for ${variables.clientName}`);
     },
-    onError: (e) => toast.error(e.message),
+    onError: (e) => {
+      utils.clientCheckins.getWeekStatusAll.invalidate();
+      toast.error(e.message);
+    },
   });
 
   const toggleClientSubmittedMutation =
@@ -633,7 +697,7 @@ export default function ClientCheckins() {
     setConfirmDialog({ clientName, day });
   }
 
-  function handleConfirmComplete() {
+  function handleConfirmComplete(live = false) {
     if (!confirmDialog || !effectiveCoachId || !effectiveCoachName) return;
     markCompleteMutation.mutate({
       coachId: effectiveCoachId,
@@ -641,8 +705,20 @@ export default function ClientCheckins() {
       clientName: confirmDialog.clientName,
       dayOfWeek: confirmDialog.day,
       weekStart,
+      ...(live ? { live: true } : {}),
     });
     setConfirmDialog(null);
+  }
+
+  function handleSetLive(clientName: string, day: DayKey, live: boolean) {
+    if (!effectiveCoachId) return;
+    setLiveMutation.mutate({
+      coachId: effectiveCoachId,
+      clientName,
+      dayOfWeek: day,
+      weekStart,
+      live,
+    });
   }
 
   function handleConfirmUndo() {
@@ -810,6 +886,45 @@ export default function ClientCheckins() {
               )}
             </div>
           )}
+
+          {/* ── How completed check-ins were marked ────────────────────────── */}
+          {coachStats && (
+            <div className="flex flex-wrap items-center gap-5 mt-4">
+              <div
+                className="glass rounded-2xl px-6 py-4 flex items-center gap-3.5"
+                title="Marked automatically when the check-in email was sent through Claude. This number can't be changed from the app."
+              >
+                <div className="w-3 h-3 rounded-full bg-violet-400 glow-violet"></div>
+                <div>
+                  <div className="text-xs text-white/40 uppercase tracking-wider font-medium flex items-center gap-1.5">
+                    Auto (email sent)
+                    <svg className="w-3 h-3 text-white/30" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24" strokeLinecap="round" strokeLinejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                  </div>
+                  <div className="text-2xl font-bold text-white/90 -mt-0.5">{sourceCounts.auto}</div>
+                </div>
+              </div>
+              <div
+                className="glass rounded-2xl px-6 py-4 flex items-center gap-3.5"
+                title="Check-ins a coach marked as done on a live call."
+              >
+                <div className="w-3 h-3 rounded-full bg-sky-400"></div>
+                <div>
+                  <div className="text-xs text-white/40 uppercase tracking-wider font-medium">Live calls</div>
+                  <div className="text-2xl font-bold text-white/90 -mt-0.5">{sourceCounts.live}</div>
+                </div>
+              </div>
+              <div
+                className="glass rounded-2xl px-6 py-4 flex items-center gap-3.5"
+                title="Ticked off by hand: no email was sent through Claude and it wasn't marked as a live call."
+              >
+                <div className="w-3 h-3 rounded-full bg-amber-400"></div>
+                <div>
+                  <div className="text-xs text-white/40 uppercase tracking-wider font-medium">Manual override</div>
+                  <div className={`text-2xl font-bold -mt-0.5 ${sourceCounts.manual > 0 ? "text-amber-300" : "text-white/90"}`}>{sourceCounts.manual}</div>
+                </div>
+              </div>
+            </div>
+          )}
           {/* ── Tab Toggle — centered, wider ───────────────────────────── */}
           <div className="flex justify-center mt-6">
             <div className="flex items-center gap-1 glass rounded-xl p-1.5 w-full max-w-xl">
@@ -900,6 +1015,11 @@ export default function ClientCheckins() {
                           // but does not force the current-week row red before its day arrives.
                           const showRed = isOverdue && !isCompleted && !isExcused && !isPaused;
                           const isActionable = canEdit && !isCompleted && !isExcused && !isPaused;
+                          // How a completed check-in was marked: auto (email sent), live call or manual.
+                          const completionSource = isCompleted
+                            ? classifyCompletion(localSource.get(`${clientName}|${day}`))
+                            : null;
+                          const canUndoRow = canUndoInApp(localSource.get(`${clientName}|${day}`), isAdmin);
 
                           // Status logic — excused OVERRIDES submitted/completed appearance
                           const dotClass = isPaused
@@ -1013,8 +1133,39 @@ export default function ClientCheckins() {
                                 )}
                               </div>
 
-                              {/* Right: resume/move/undo buttons */}
+                              {/* Right: how-it-was-marked badge + resume/move/undo buttons */}
                               <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                                {completionSource === "auto" && (
+                                  <span
+                                    title="Marked automatically when the check-in email was sent. Locked."
+                                    className="px-1.5 h-5 rounded-full bg-violet-500/20 border border-violet-500/30 flex items-center gap-1 text-[9px] font-bold text-violet-300 cursor-default whitespace-nowrap"
+                                  >
+                                    <svg className="w-2.5 h-2.5" fill="none" stroke="currentColor" strokeWidth="3" viewBox="0 0 24 24" strokeLinecap="round" strokeLinejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                                    AUTO
+                                  </span>
+                                )}
+                                {completionSource === "live" && (
+                                  <button
+                                    onClick={(e) => { e.stopPropagation(); if (canEdit) handleSetLive(clientName, day, false); }}
+                                    disabled={!canEdit || setLiveMutation.isPending}
+                                    title={canEdit ? "Live call check-in. Click to remove the live call mark." : "Live call check-in"}
+                                    className="px-1.5 h-5 rounded-full bg-sky-500/20 border border-sky-500/30 flex items-center text-[9px] font-bold text-sky-300 whitespace-nowrap hover:bg-sky-500/30 transition-colors disabled:cursor-default"
+                                  >
+                                    LIVE
+                                  </button>
+                                )}
+                                {completionSource === "manual" && canEdit && (
+                                  <button
+                                    onClick={(e) => { e.stopPropagation(); handleSetLive(clientName, day, true); }}
+                                    disabled={setLiveMutation.isPending}
+                                    title="Mark as a live call check-in"
+                                    className="shrink-0 p-1.5 rounded-lg text-white/20 hover:text-sky-400 hover:bg-sky-500/10 transition-all opacity-0 group-hover:opacity-100"
+                                  >
+                                    <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                      <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z" />
+                                    </svg>
+                                  </button>
+                                )}
                                 {/* Move to different day button */}
                                 {canEdit && !isPaused && (
                                   <button
@@ -1042,7 +1193,7 @@ export default function ClientCheckins() {
                                 )}
 
                                 {/* Undo button */}
-                                {isCompleted && canEdit && (
+                                {isCompleted && canEdit && canUndoRow && (
                                   <button
                                     onClick={(e) => { e.stopPropagation(); setUndoPending({ clientName, day }); }}
                                     title="Undo check-in"
@@ -1524,10 +1675,11 @@ export default function ClientCheckins() {
                   ? DAY_LABELS[confirmDialog.day]
                   : ""}
               </strong>{" "}
-              has been completed.
+              has been completed. Choose <strong>Live Call</strong> if it
+              was done on a live call.
             </DialogDescription>
           </DialogHeader>
-          <DialogFooter className="gap-2 sm:gap-0">
+          <DialogFooter className="gap-2 sm:gap-2">
             <Button
               variant="outline"
               onClick={() => setConfirmDialog(null)}
@@ -1535,7 +1687,15 @@ export default function ClientCheckins() {
               Cancel
             </Button>
             <Button
-              onClick={handleConfirmComplete}
+              variant="outline"
+              onClick={() => handleConfirmComplete(true)}
+              disabled={markCompleteMutation.isPending}
+              className="border-sky-500/40 text-sky-300 hover:bg-sky-500/10 hover:text-sky-200"
+            >
+              Live Call
+            </Button>
+            <Button
+              onClick={() => handleConfirmComplete(false)}
               disabled={markCompleteMutation.isPending}
             >
               {markCompleteMutation.isPending

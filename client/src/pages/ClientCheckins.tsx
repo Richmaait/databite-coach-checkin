@@ -1077,12 +1077,12 @@ export default function ClientCheckins() {
                             <div
                               key={clientName}
                               onClick={() => isActionable && handleClientClick(clientName, day)}
-                              className={`group glass-btn w-full rounded-xl px-3.5 py-2.5 flex items-center justify-between transition-all duration-150
+                              className={`group glass-btn w-full rounded-xl px-3.5 py-2.5 flex flex-col gap-1.5 transition-all duration-150
                                 ${isPaused ? "opacity-40" : ""} ${isActionable ? "cursor-pointer active:scale-[0.98]" : ""}`}
                               style={rowStyle}
                             >
-                              {/* Left: form icon + status dot + name */}
-                              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              {/* Line 1: form icon + status dot + full name */}
+                              <div className="flex items-center gap-2.5 min-w-0 w-full">
                                 {/* Form icon (sub toggle) */}
                                 <button
                                   onClick={(e) => {
@@ -1107,7 +1107,7 @@ export default function ClientCheckins() {
                                 <div className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`}></div>
 
                                 {/* Client name */}
-                                <span className={`text-sm font-medium ${nameClass} truncate`}>
+                                <span className={`text-sm font-medium leading-snug ${nameClass} min-w-0 break-words`}>
                                   {displayName}
                                 </span>
                                 {isExcused && (
@@ -1119,6 +1119,10 @@ export default function ClientCheckins() {
                                     </svg>
                                   </span>
                                 )}
+                              </div>
+
+                              {/* Line 2: badges on the left, actions on the right */}
+                              <div className="flex items-center gap-1.5 min-h-[26px] pl-[26px] w-full">
                                 {isCancellation && dateTag && (
                                   <span className="cancel-tip shrink-0">
                                     <span className="w-5 h-5 rounded-full bg-red-500/20 border border-red-500/30 flex items-center justify-center text-[9px] font-bold text-red-400 cursor-default">C</span>
@@ -1131,10 +1135,6 @@ export default function ClientCheckins() {
                                     <span className="cancel-tip-text">{packageWeeks}-week package</span>
                                   </span>
                                 )}
-                              </div>
-
-                              {/* Right: how-it-was-marked badge + resume/move/undo buttons */}
-                              <div className="flex items-center gap-1.5 shrink-0 ml-2">
                                 {completionSource === "auto" && (
                                   <span
                                     title="Marked automatically when the check-in email was sent. Locked."
@@ -1154,6 +1154,7 @@ export default function ClientCheckins() {
                                     LIVE
                                   </button>
                                 )}
+                                <div className="ml-auto flex items-center gap-1 shrink-0">
                                 {completionSource === "manual" && canEdit && (
                                   <button
                                     onClick={(e) => { e.stopPropagation(); handleSetLive(clientName, day, true); }}
@@ -1214,6 +1215,7 @@ export default function ClientCheckins() {
                                     </svg>
                                   </button>
                                 )}
+                                </div>
                               </div>
                             </div>
                           );

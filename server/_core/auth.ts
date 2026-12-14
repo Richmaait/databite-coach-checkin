@@ -5,6 +5,7 @@ import { getDb } from "../db";
 import { users, coaches } from "../../drizzle/schema";
 import { ENV } from "../env";
 import { ADMIN_EMAILS } from "../../shared/const";
+import { handleConnectorGoogleCallback } from "../mcp";
 
 /** Sales team members */
 const SALES_EMAILS: Record<string, string> = {};
@@ -75,6 +76,132 @@ export async function authenticateRequest(req: Request) {
   return user || null;
 }
 
+export type GoogleSignInResult =
+  | { ok: true; user: typeof users.$inferSelect }
+  | { ok: false; error: string };
+
+/**
+ * Finish a Google sign-in: swap the code Google sent back for the person's
+ * email, check they are allowed in, and find (or create) their app user.
+ *
+ * Used by the normal login and by the Claude connector, so both accept exactly
+ * the same accounts. With createUser false, someone with no app account yet is
+ * refused with "no_account" instead of having one created.
+ *
+ * Error codes match the ?error= values the login page understands.
+ */
+export async function signInWithGoogleCode(
+  code: string,
+  options: { createUser: boolean } = { createUser: true },
+): Promise<GoogleSignInResult> {
+  try {
+    const redirectUri = `${ENV.appUrl}/api/auth/google/callback`;
+
+    // Exchange code for tokens
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: ENV.googleClientId,
+        client_secret: ENV.googleClientSecret,
+        redirect_uri: redirectUri,
+        grant_type: "authorization_code",
+      }).toString(),
+    });
+
+    if (!tokenRes.ok) {
+      const errBody = await tokenRes.text();
+      console.error("[Google OAuth] Token exchange failed:", tokenRes.status, errBody);
+      console.error("[Google OAuth] redirect_uri used:", redirectUri);
+      console.error("[Google OAuth] client_id used:", ENV.googleClientId);
+      return { ok: false, error: "google_token_failed" };
+    }
+
+    const tokenData = await tokenRes.json() as { access_token?: string };
+    if (!tokenData.access_token) {
+      return { ok: false, error: "google_token_failed" };
+    }
+
+    // Get user info
+    const userInfoRes = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+
+    if (!userInfoRes.ok) {
+      return { ok: false, error: "google_userinfo_failed" };
+    }
+
+    const userInfo = await userInfoRes.json() as { email?: string; name?: string };
+    const email = userInfo.email?.toLowerCase();
+
+    if (!email) {
+      return { ok: false, error: "no_email" };
+    }
+
+    // Check if email is allowed (admins, sales, or active coach in DB)
+    if (!(await isEmailAllowed(email))) {
+      return { ok: false, error: "not_approved" };
+    }
+
+    const db = await getDb();
+    if (!db) {
+      return { ok: false, error: "db_unavailable" };
+    }
+
+    // Find or create user
+    let [user] = await db
+      .select()
+      .from(users)
+      .where(eq(users.email, email))
+      .limit(1);
+
+    if (!user) {
+      if (!options.createUser) {
+        return { ok: false, error: "no_account" };
+      }
+      const isAdmin = ADMIN_EMAILS.includes(email);
+      const isSales = SALES_EMAILS[email] != null;
+      const ADMIN_NAMES: Record<string, string> = { "rich@databite.com.au": "Rich", "suzie@databite.com.au": "Suzie" };
+      const coachRecord = await getCoachByEmail(email);
+      const knownName = isAdmin ? (ADMIN_NAMES[email] || null) : coachRecord?.name || SALES_EMAILS[email] || null;
+      const [result] = await db.insert(users).values({
+        email,
+        name: knownName || userInfo.name || email.split("@")[0],
+        role: isAdmin ? "admin" : isSales ? "sales" : "coach",
+      });
+      [user] = await db
+        .select()
+        .from(users)
+        .where(eq(users.id, result.insertId))
+        .limit(1);
+    }
+
+    // Auto-promote admin emails
+    if (ADMIN_EMAILS.includes(email) && user.role !== "admin") {
+      await db.update(users).set({ role: "admin" }).where(eq(users.id, user.id));
+      user = { ...user, role: "admin" };
+    }
+
+    // Auto-link coach profile from DB
+    const coachForEmail = await getCoachByEmail(email);
+    if (coachForEmail) {
+      if (user.role !== "coach" && !ADMIN_EMAILS.includes(email)) {
+        await db.update(users).set({ role: "coach" }).where(eq(users.id, user.id));
+        user = { ...user, role: "coach" };
+      }
+      if (!coachForEmail.userId) {
+        await db.update(coaches).set({ userId: user.id }).where(eq(coaches.id, coachForEmail.id));
+      }
+    }
+
+    return { ok: true, user };
+  } catch (err) {
+    console.error("[Google OAuth] Callback error:", err);
+    return { ok: false, error: "google_failed" };
+  }
+}
+
 /**
  * Register auth routes on the Express app.
  */
@@ -110,93 +237,6 @@ export async function registerAuthRoutes(app: Express) {
     } catch {
       res.status(401).json(null);
     }
-  });
-
-  // Login with email (simple email-based login for now)
-  app.post("/api/auth/login", async (req, res) => {
-    const { email } = req.body;
-    if (!email) {
-      return res.status(400).json({ error: "Email is required" });
-    }
-
-    const db = await getDb();
-    if (!db) {
-      return res.status(500).json({ error: "Database unavailable" });
-    }
-
-    // Find or create user
-    let [user] = await db
-      .select()
-      .from(users)
-      .where(eq(users.email, email))
-      .limit(1);
-
-    if (!user) {
-      // Create new user
-      const emailLc = email.toLowerCase();
-      const isAdmin = ADMIN_EMAILS.includes(emailLc);
-      const isSales = SALES_EMAILS[emailLc] != null;
-      const ADMIN_NAMES: Record<string, string> = { "rich@databite.com.au": "Rich", "suzie@databite.com.au": "Suzie" };
-      const coachRecord = await getCoachByEmail(emailLc);
-      const knownName = isAdmin ? (ADMIN_NAMES[emailLc] || null) : coachRecord?.name || SALES_EMAILS[emailLc] || null;
-      const [result] = await db.insert(users).values({
-        email,
-        name: knownName || email.split("@")[0],
-        role: isAdmin ? "admin" : isSales ? "sales" : "coach",
-      });
-      [user] = await db
-        .select()
-        .from(users)
-        .where(eq(users.id, result.insertId))
-        .limit(1);
-    }
-
-    // Auto-promote admin emails
-    if (ADMIN_EMAILS.includes(email.toLowerCase()) && user.role !== "admin") {
-      await db.update(users).set({ role: "admin" }).where(eq(users.id, user.id));
-      user = { ...user, role: "admin" };
-    }
-
-    // Auto-link coach profile for emails that match a coach in the DB
-    const emailLower = email.toLowerCase();
-    const coachForEmail = await getCoachByEmail(emailLower);
-    if (coachForEmail) {
-      if (user.role !== "coach" && !ADMIN_EMAILS.includes(emailLower)) {
-        await db.update(users).set({ role: "coach" }).where(eq(users.id, user.id));
-        user = { ...user, role: "coach" };
-      }
-
-      // Link coach to user if not already linked
-      const [existingCoach] = await db
-        .select()
-        .from(coaches)
-        .where(eq(coaches.email, emailLower))
-        .limit(1);
-
-      if (existingCoach && !existingCoach.userId) {
-        await db
-          .update(coaches)
-          .set({ userId: user.id })
-          .where(eq(coaches.id, existingCoach.id));
-      }
-    }
-
-    const token = await createToken(user.id);
-
-    res.cookie(COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: ENV.isProduction,
-      sameSite: "lax",
-      maxAge: COOKIE_MAX_AGE * 1000,
-      path: "/",
-    });
-
-    res.json({
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-    });
   });
 
   // Dev login — auto-login as admin (dev only)
@@ -245,111 +285,33 @@ export async function registerAuthRoutes(app: Express) {
 
   // Google OAuth — callback
   app.get("/api/auth/google/callback", async (req, res) => {
-    const { code, error: oauthError } = req.query;
+    const { code, error: oauthError, state } = req.query;
+
+    // Sign-ins started by the Claude connector carry a state beginning "mcp.".
+    // They use the same Google sign-in below but never set an app session.
+    if (typeof state === "string" && state.startsWith("mcp.")) {
+      try {
+        await handleConnectorGoogleCallback(req, res, signInWithGoogleCode);
+      } catch (err) {
+        console.error("[mcp] callback_error", err);
+        if (!res.headersSent) {
+          res.status(500).type("text/plain").send("Sign-in failed. Nothing was connected. Go back to Claude and try again.");
+        }
+      }
+      return;
+    }
 
     if (oauthError || !code || typeof code !== "string") {
       return res.redirect("/login?error=google_denied");
     }
 
+    const result = await signInWithGoogleCode(code, { createUser: true });
+    if (!result.ok) {
+      return res.redirect(`/login?error=${result.error}`);
+    }
+
     try {
-      const redirectUri = `${ENV.appUrl}/api/auth/google/callback`;
-
-      // Exchange code for tokens
-      const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          code,
-          client_id: ENV.googleClientId,
-          client_secret: ENV.googleClientSecret,
-          redirect_uri: redirectUri,
-          grant_type: "authorization_code",
-        }).toString(),
-      });
-
-      if (!tokenRes.ok) {
-        const errBody = await tokenRes.text();
-        console.error("[Google OAuth] Token exchange failed:", tokenRes.status, errBody);
-        console.error("[Google OAuth] redirect_uri used:", redirectUri);
-        console.error("[Google OAuth] client_id used:", ENV.googleClientId);
-        return res.redirect("/login?error=google_token_failed");
-      }
-
-      const tokenData = await tokenRes.json() as { access_token?: string };
-      if (!tokenData.access_token) {
-        return res.redirect("/login?error=google_token_failed");
-      }
-
-      // Get user info
-      const userInfoRes = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
-        headers: { Authorization: `Bearer ${tokenData.access_token}` },
-      });
-
-      if (!userInfoRes.ok) {
-        return res.redirect("/login?error=google_userinfo_failed");
-      }
-
-      const userInfo = await userInfoRes.json() as { email?: string; name?: string };
-      const email = userInfo.email?.toLowerCase();
-
-      if (!email) {
-        return res.redirect("/login?error=no_email");
-      }
-
-      // Check if email is allowed (admins, sales, or active coach in DB)
-      if (!(await isEmailAllowed(email))) {
-        return res.redirect("/login?error=not_approved");
-      }
-
-      const db = await getDb();
-      if (!db) {
-        return res.redirect("/login?error=db_unavailable");
-      }
-
-      // Find or create user — same logic as email login
-      let [user] = await db
-        .select()
-        .from(users)
-        .where(eq(users.email, email))
-        .limit(1);
-
-      if (!user) {
-        const isAdmin = ADMIN_EMAILS.includes(email);
-        const isSales = SALES_EMAILS[email] != null;
-        const ADMIN_NAMES: Record<string, string> = { "rich@databite.com.au": "Rich", "suzie@databite.com.au": "Suzie" };
-        const coachRecord = await getCoachByEmail(email);
-        const knownName = isAdmin ? (ADMIN_NAMES[email] || null) : coachRecord?.name || SALES_EMAILS[email] || null;
-        const [result] = await db.insert(users).values({
-          email,
-          name: knownName || userInfo.name || email.split("@")[0],
-          role: isAdmin ? "admin" : isSales ? "sales" : "coach",
-        });
-        [user] = await db
-          .select()
-          .from(users)
-          .where(eq(users.id, result.insertId))
-          .limit(1);
-      }
-
-      // Auto-promote admin emails
-      if (ADMIN_EMAILS.includes(email) && user.role !== "admin") {
-        await db.update(users).set({ role: "admin" }).where(eq(users.id, user.id));
-        user = { ...user, role: "admin" };
-      }
-
-      // Auto-link coach profile from DB
-      const coachForEmail = await getCoachByEmail(email);
-      if (coachForEmail) {
-        if (user.role !== "coach" && !ADMIN_EMAILS.includes(email)) {
-          await db.update(users).set({ role: "coach" }).where(eq(users.id, user.id));
-          user = { ...user, role: "coach" };
-        }
-        if (!coachForEmail.userId) {
-          await db.update(coaches).set({ userId: user.id }).where(eq(coaches.id, coachForEmail.id));
-        }
-      }
-
-      const token = await createToken(user.id);
+      const token = await createToken(result.user.id);
 
       res.cookie(COOKIE_NAME, token, {
         httpOnly: true,

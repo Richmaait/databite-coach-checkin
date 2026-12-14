@@ -50,21 +50,16 @@ import { runTypeformBackfill } from "./typeformBackfill";
 import { computeCoachWeekStats, engagementPct } from "./engagementStats";
 import { fetchOnboardingClients } from "./onboardingUtils";
 import { sendSlackDM } from "./slackReminders";
+import { getTodayMelbourne, getMonday, getDayKey, addDays } from "./melbourneDates";
+import { getWeekRosterForCoach, markCheckinComplete, undoCheckinComplete } from "./rosterService";
 
 // Re-export fetchRosterForCoach under the alias used by weeklySummaryPdfRoute
 export { fetchRosterForCoach as fetchCoachRoster } from "./rosterUtils";
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 
-/** Get today's date in Australia/Melbourne as YYYY-MM-DD. */
-function getTodayMelbourne(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Australia/Melbourne",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-}
+// getTodayMelbourne, getMonday, getDayKey and addDays live in ./melbourneDates
+// so the Claude connector resolves dates exactly the same way.
 
 /** Get the current Date in Australia/Melbourne. Exported for weeklySummaryPdfRoute. */
 export function getMelbourneNow(): Date {
@@ -170,23 +165,6 @@ export async function computeDisengagedClients(
   return results;
 }
 
-/** Get the Monday (week start) of the week containing a YYYY-MM-DD date. */
-function getMonday(dateStr: string): string {
-  const d = new Date(dateStr + "T12:00:00+10:00"); // noon AEST to avoid DST issues
-  const day = d.getUTCDay(); // 0=Sun, 1=Mon …
-  const diff = day === 0 ? -6 : 1 - day;
-  d.setUTCDate(d.getUTCDate() + diff);
-  return d.toISOString().slice(0, 10);
-}
-
-/** Get the day-of-week key for a YYYY-MM-DD date. */
-function getDayKey(dateStr: string): DayKey | null {
-  const d = new Date(dateStr + "T12:00:00+10:00");
-  const day = d.getUTCDay();
-  const map: Record<number, DayKey> = { 1: "monday", 2: "tuesday", 3: "wednesday", 4: "thursday", 5: "friday" };
-  return map[day] ?? null;
-}
-
 /** Return an array of Monday dates (YYYY-MM-DD) from startWeek to endWeek, newest first. */
 function getWeeksBetween(startWeek: string, endWeek: string): string[] {
   const weeks: string[] = [];
@@ -197,13 +175,6 @@ function getWeeksBetween(startWeek: string, endWeek: string): string[] {
     current.setUTCDate(current.getUTCDate() - 7);
   }
   return weeks;
-}
-
-/** Add N days to a YYYY-MM-DD date string. */
-function addDays(dateStr: string, n: number): string {
-  const d = new Date(dateStr + "T12:00:00+10:00");
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
 }
 
 /** Require db or throw. */
@@ -1716,43 +1687,8 @@ const clientCheckinsRouter = t.router({
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      const db = await requireDb();
-
-      // Upsert: check if row exists
-      const existing = await db
-        .select()
-        .from(clientCheckIns)
-        .where(
-          and(
-            eq(clientCheckIns.coachId, input.coachId),
-            eq(clientCheckIns.clientName, input.clientName),
-            eq(clientCheckIns.dayOfWeek, input.dayOfWeek),
-            eq(clientCheckIns.weekStart, input.weekStart),
-          ),
-        )
-        .limit(1);
-
-      if (existing.length > 0) {
-        await db
-          .update(clientCheckIns)
-          .set({
-            completedAt: new Date(),
-            completedByUserId: ctx.user.id,
-          })
-          .where(eq(clientCheckIns.id, existing[0].id));
-        return { id: existing[0].id };
-      }
-
-      const [result] = await db.insert(clientCheckIns).values({
-        coachId: input.coachId,
-        coachName: input.coachName,
-        clientName: input.clientName,
-        dayOfWeek: input.dayOfWeek,
-        weekStart: input.weekStart,
-        completedAt: new Date(),
-        completedByUserId: ctx.user.id,
-      });
-      return { id: result.insertId };
+      // Shared with the Claude connector — see server/rosterService.ts
+      return markCheckinComplete(input, ctx.user.id);
     }),
 
   /** Undo a completion. */
@@ -1766,24 +1702,8 @@ const clientCheckinsRouter = t.router({
       }),
     )
     .mutation(async ({ input }) => {
-      const db = await requireDb();
-
-      await db
-        .update(clientCheckIns)
-        .set({
-          completedAt: null,
-          completedByUserId: 0,
-        })
-        .where(
-          and(
-            eq(clientCheckIns.coachId, input.coachId),
-            eq(clientCheckIns.clientName, input.clientName),
-            eq(clientCheckIns.dayOfWeek, input.dayOfWeek),
-            eq(clientCheckIns.weekStart, input.weekStart),
-          ),
-        );
-
-      return { success: true };
+      // Shared with the Claude connector — see server/rosterService.ts
+      return undoCheckinComplete(input);
     }),
 
   /** Toggle the clientSubmitted flag. */
@@ -2565,111 +2485,8 @@ const performanceRouter = t.router({
       }),
     )
     .query(async ({ input }) => {
-      const db = await requireDb();
-      let coachName = input.coachName;
-      let coachId = input.coachId;
-      if (!coachName && coachId) {
-        const [coach] = await db.select().from(coaches).where(eq(coaches.id, coachId)).limit(1);
-        if (!coach) throw new TRPCError({ code: "NOT_FOUND", message: "Coach not found" });
-        coachName = coach.name;
-      } else if (coachName && !coachId) {
-        const [coach] = await db.select().from(coaches).where(eq(coaches.name, coachName)).limit(1);
-        if (coach) coachId = coach.id;
-      }
-      if (!coachName) throw new TRPCError({ code: "BAD_REQUEST", message: "coachName or coachId required" });
-      const roster = await fetchRosterForCoach(coachName);
-      const rawRoster = await fetchRawRosterForCoach(coachName);
-
-      // Apply per-week day overrides
-      if (input.weekStart && coachId) {
-        const overrides = await db.select().from(rosterDayOverrides)
-          .where(and(eq(rosterDayOverrides.coachId, coachId), eq(rosterDayOverrides.weekStart, input.weekStart)));
-        for (const ov of overrides) {
-          // Remove from any current day
-          for (const d of DAYS) {
-            roster[d] = (roster[d] ?? []).filter(c => c !== ov.clientName);
-            rawRoster[d] = (rawRoster[d] ?? []).filter(c => {
-              const cleaned = c.replace(/\s*\(.*?\)\s*/g, "").replace(/\*+$/, "").trim();
-              return cleaned !== ov.clientName;
-            });
-          }
-          // Add to new day
-          const newDay = ov.dayOfWeek as DayKey;
-          if (!roster[newDay].includes(ov.clientName)) roster[newDay].push(ov.clientName);
-        }
-      }
-
-      // ── Historical roster filter ──────────────────────────────────────────
-      // When viewing a past week, hide clients who weren't on the roster yet.
-      // "First seen" for a client is derived from the earliest clientCheckIns
-      // row (submitted OR completed) for this coach + client on any day.
-      // Manual overrides in rosterClientStarts (per client+day) take priority.
-      if (input.weekStart && coachId) {
-        const currentMon = getMonday(getTodayMelbourne());
-        // Only filter for PAST weeks — current & future always show everyone
-        if (input.weekStart < currentMon) {
-          const rows = await db
-            .select({ clientName: clientCheckIns.clientName, weekStart: clientCheckIns.weekStart })
-            .from(clientCheckIns)
-            .where(eq(clientCheckIns.coachId, coachId));
-          const firstSeenFromCheckins = new Map<string, string>();
-          for (const r of rows) {
-            const cur = firstSeenFromCheckins.get(r.clientName);
-            if (!cur || r.weekStart < cur) firstSeenFromCheckins.set(r.clientName, r.weekStart);
-          }
-          // Manual override table wins if present
-          const startOverrides = await db
-            .select({ clientName: rosterClientStarts.clientName, firstWeekStart: rosterClientStarts.firstWeekStart })
-            .from(rosterClientStarts)
-            .where(eq(rosterClientStarts.coachId, coachId));
-          const firstSeenOverride = new Map<string, string>();
-          for (const s of startOverrides) {
-            const cur = firstSeenOverride.get(s.clientName);
-            if (!cur || s.firstWeekStart < cur) firstSeenOverride.set(s.clientName, s.firstWeekStart);
-          }
-          const firstSeen = (name: string): string | null => {
-            const ov = firstSeenOverride.get(name);
-            if (ov) return ov;
-            const fromChecks = firstSeenFromCheckins.get(name);
-            return fromChecks ?? null; // null = never seen → treat as brand new
-          };
-          for (const d of DAYS) {
-            roster[d] = (roster[d] ?? []).filter(name => {
-              const seen = firstSeen(name);
-              if (seen == null) return false;      // never had activity → not on roster for any past week
-              return seen <= input.weekStart!;      // only show if first-seen week is <= viewed week
-            });
-            rawRoster[d] = (rawRoster[d] ?? []).filter(rawName => {
-              const cleaned = rawName.replace(/\s*\(.*?\)\s*/g, "").replace(/\*+$/, "").trim();
-              const seen = firstSeen(cleaned);
-              if (seen == null) return false;
-              return seen <= input.weekStart!;
-            });
-          }
-        }
-      }
-
-      // Build a map of clean name → raw name for clients with dates/tags
-      const rawNameMap: Record<string, string> = {};
-      for (const day of DAYS) {
-        const clean = roster[day] ?? [];
-        const raw = rawRoster[day] ?? [];
-        for (const rawName of raw) {
-          const cleaned = rawName.replace(/\s*\(.*?\)\s*/g, "").replace(/\*+$/, "").trim();
-          if (cleaned !== rawName.trim() && clean.includes(cleaned)) {
-            rawNameMap[cleaned] = rawName;
-          } else if (clean.includes(rawName.trim()) && /\(/.test(rawName)) {
-            // Roster name kept its tags as the key (e.g. "Ami Rensen (26 Wk) 25 Jan") —
-            // map it to itself so the coach app can still read its finish date.
-            rawNameMap[rawName.trim()] = rawName;
-          }
-        }
-      }
-      const allClients = new Set<string>();
-      for (const day of DAYS) {
-        for (const c of roster[day] ?? []) allClients.add(c);
-      }
-      return { ...roster, clients: [...allClients].sort(), rawNameMap };
+      // Shared with the Claude connector — see server/rosterService.ts
+      return getWeekRosterForCoach(input);
     }),
 
   /** Move a client from one day to another for a specific week. */

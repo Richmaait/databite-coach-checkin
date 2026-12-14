@@ -88,6 +88,85 @@ export async function ensureCurrentColumns(): Promise<void> {
   }
 }
 
+/**
+ * Idempotently create what the Claude connector (/mcp) needs:
+ *   - three tables for its sign-in (clients, one-time codes, tokens)
+ *   - three nullable columns on client_check_ins recording that a completion
+ *     came from Claude (completedVia, loomUrl, completionNote)
+ *
+ * Additive only — never drops or alters existing data. Safe to run on every
+ * boot. Wrapped so a failure can never crash startup; if it does fail the
+ * connector reports errors instead of the app going down.
+ */
+export async function ensureConnectorSchema(): Promise<void> {
+  if (!ENV.databaseUrl) return;
+  let conn: mysql.Connection | undefined;
+  try {
+    conn = await mysql.createConnection({ uri: ENV.databaseUrl });
+
+    await conn.query(`CREATE TABLE IF NOT EXISTS \`mcp_oauth_clients\` (
+      \`clientId\` varchar(64) NOT NULL,
+      \`clientName\` varchar(256) NULL,
+      \`redirectUris\` text NOT NULL,
+      \`createdAt\` bigint NOT NULL,
+      PRIMARY KEY (\`clientId\`)
+    )`);
+
+    await conn.query(`CREATE TABLE IF NOT EXISTS \`mcp_oauth_codes\` (
+      \`codeHash\` varchar(64) NOT NULL,
+      \`grantId\` varchar(64) NOT NULL,
+      \`clientId\` varchar(64) NOT NULL,
+      \`userId\` int NOT NULL,
+      \`coachId\` int NULL,
+      \`redirectUri\` varchar(512) NOT NULL,
+      \`codeChallenge\` varchar(128) NOT NULL,
+      \`scopes\` varchar(256) NOT NULL,
+      \`resource\` varchar(512) NOT NULL,
+      \`expiresAt\` bigint NOT NULL,
+      \`usedAt\` bigint NULL,
+      PRIMARY KEY (\`codeHash\`)
+    )`);
+
+    await conn.query(`CREATE TABLE IF NOT EXISTS \`mcp_oauth_tokens\` (
+      \`id\` int NOT NULL AUTO_INCREMENT,
+      \`tokenHash\` varchar(64) NOT NULL,
+      \`tokenType\` varchar(16) NOT NULL,
+      \`grantId\` varchar(64) NOT NULL,
+      \`clientId\` varchar(64) NOT NULL,
+      \`userId\` int NOT NULL,
+      \`coachId\` int NULL,
+      \`scopes\` varchar(256) NOT NULL,
+      \`resource\` varchar(512) NOT NULL,
+      \`expiresAt\` bigint NOT NULL,
+      \`revokedAt\` bigint NULL,
+      \`rotatedAt\` bigint NULL,
+      \`createdAt\` bigint NOT NULL,
+      PRIMARY KEY (\`id\`),
+      UNIQUE KEY \`uq_mcp_token_hash\` (\`tokenHash\`),
+      KEY \`idx_mcp_token_grant\` (\`grantId\`)
+    )`);
+
+    const [rows] = await conn.query(
+      "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'client_check_ins'",
+    );
+    const existing = new Set((rows as any[]).map(r => r.COLUMN_NAME));
+    const needed = [
+      { name: "completedVia", ddl: "ADD COLUMN `completedVia` varchar(32) NULL" },
+      { name: "loomUrl", ddl: "ADD COLUMN `loomUrl` varchar(512) NULL" },
+      { name: "completionNote", ddl: "ADD COLUMN `completionNote` text NULL" },
+    ];
+    const missing = needed.filter(n => !existing.has(n.name));
+    if (existing.size > 0 && missing.length > 0) {
+      await conn.query("ALTER TABLE `client_check_ins` " + missing.map(m => m.ddl).join(", "));
+      console.log(`[schema] added check-in columns: ${missing.map(m => m.name).join(", ")}`);
+    }
+  } catch (err) {
+    console.error("[schema] ensureConnectorSchema failed (non-fatal):", err);
+  } finally {
+    if (conn) await conn.end().catch(() => {});
+  }
+}
+
 // ─── Helper functions used by Slack / Typeform / PDF modules ──────────────────
 
 /** Get all coaches. */

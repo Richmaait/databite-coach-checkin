@@ -251,3 +251,79 @@ export async function fetchRawRosterForCoach(
 
   return days;
 }
+
+// ─── Strict availability check (used by the Claude connector) ────────────────
+//
+// The functions above deliberately fail soft: if the sheet cannot be read they
+// return an empty roster. That is fine for the app's pages, but the Claude
+// connector must never report "no clients due" just because Google was down.
+// These helpers let it tell "the roster really is empty" apart from "the
+// roster could not be read". They do not change how the functions above behave.
+
+/** Thrown when the CLIENT ROSTER sheet cannot be read or has no section for a coach. */
+export class RosterUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RosterUnavailableError";
+  }
+}
+
+/** Refetch a little before the normal cache would expire, so a roster read that follows is still served from it. */
+const STRICT_MAX_AGE_MS = 4 * 60 * 1000;
+
+function coachSectionExists(rows: string[][], coachName: string): boolean {
+  const upperName = coachName.trim().toUpperCase();
+  const aliases = [
+    upperName,
+    upperName.replace("STEVE", "STEPHEN"),
+    upperName.replace("STEPHEN", "STEVE"),
+    upperName.replace("ALEX", "ALEXANDRA"),
+    upperName.replace("ALEXANDRA", "ALEX"),
+  ];
+  return rows.some(row => {
+    const cell = (row?.[0] ?? "").trim().toUpperCase();
+    return aliases.some(a => cell === `${a} - MONDAY`);
+  });
+}
+
+/**
+ * Make sure the roster sheet is readable right now and has a section for this
+ * coach. Throws RosterUnavailableError otherwise. On success the shared cache
+ * is fresh, so a fetchRosterForCoach call straight afterwards reads real data.
+ */
+export async function assertRosterAvailable(coachName: string): Promise<void> {
+  const now = Date.now();
+  const fresh = !!_cachedRows && _cachedRows.length > 0 && now - _cacheTime < STRICT_MAX_AGE_MS;
+
+  if (!fresh) {
+    const apiKey = ENV.googleSheetsApiKey;
+    if (!apiKey) throw new RosterUnavailableError("The roster sheet is not configured on the server (no Google Sheets key).");
+
+    const range = encodeURIComponent(`${SHEET_TAB}!A1:J200`);
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/${range}?key=${apiKey}`;
+
+    let rows: string[][] | undefined;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+      if (!res.ok) throw new RosterUnavailableError(`The roster sheet could not be read (Google Sheets answered ${res.status}).`);
+      const json = (await res.json()) as { values?: string[][] };
+      rows = json.values;
+    } catch (err) {
+      if (err instanceof RosterUnavailableError) throw err;
+      throw new RosterUnavailableError("The roster sheet could not be reached (Google Sheets did not answer).");
+    }
+    if (!rows || rows.length === 0) throw new RosterUnavailableError("The roster sheet came back empty.");
+
+    _cachedRows = rows;
+    _cacheTime = now;
+  }
+
+  if (!coachSectionExists(_cachedRows ?? [], coachName)) {
+    throw new RosterUnavailableError(`The roster sheet has no section for coach "${coachName.trim()}".`);
+  }
+}
+
+/** True when the cached sheet rows are non-empty and still inside the normal cache window. */
+export function isRosterCacheHealthy(): boolean {
+  return !!_cachedRows && _cachedRows.length > 0 && Date.now() - _cacheTime < CACHE_TTL_MS;
+}

@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 
 const ERROR_MESSAGES: Record<string, string> = {
   google_denied: "Google sign-in was cancelled. Please try again.",
@@ -13,10 +12,7 @@ const ERROR_MESSAGES: Record<string, string> = {
 };
 
 export default function Login() {
-  const [email, setEmail] = useState("");
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [showEmailLogin, setShowEmailLogin] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -27,33 +23,6 @@ export default function Login() {
       window.history.replaceState({}, "", "/login");
     }
   }, []);
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError("");
-    setLoading(true);
-
-    try {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ email }),
-      });
-
-      if (!res.ok) {
-        const data = await res.json();
-        setError(data.error || "Login failed");
-        setLoading(false);
-        return;
-      }
-
-      window.location.href = "/";
-    } catch {
-      setError("Something went wrong. Please try again.");
-      setLoading(false);
-    }
-  };
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-zinc-950 via-zinc-900 to-zinc-950 relative">
@@ -93,36 +62,6 @@ export default function Login() {
             </svg>
             Sign in with Google
           </Button>
-
-          {!showEmailLogin && (
-            <button
-              onClick={() => setShowEmailLogin(true)}
-              className="text-sm text-white/30 hover:text-white/60 transition-colors"
-            >
-              Or sign in with email instead
-            </button>
-          )}
-
-          {showEmailLogin && (
-            <form onSubmit={handleLogin} className="space-y-4 pt-2 border-t border-white/10">
-              <Input
-                type="email"
-                placeholder="you@databite.com.au"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-                className="bg-white/5 border border-white/10 text-white/80 placeholder:text-white/30 rounded-xl"
-              />
-
-              <Button
-                type="submit"
-                disabled={loading || !email}
-                className="w-full bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white rounded-xl"
-              >
-                {loading ? "Signing in..." : "Sign in with email"}
-              </Button>
-            </form>
-          )}
         </div>
       </div>
     </div>

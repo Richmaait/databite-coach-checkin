@@ -4,7 +4,8 @@ import { createServer } from "http";
 import net from "net";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerAuthRoutes } from "./auth";
-import { ensureCurrentColumns } from "../db";
+import { ensureCurrentColumns, ensureConnectorSchema } from "../db";
+import { registerMcpConnector } from "../mcp";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
@@ -42,6 +43,14 @@ async function startServer() {
   // milestones query never selects a column the DB doesn't have yet.
   await ensureCurrentColumns();
 
+  // Tables and columns used by the Claude connector. A failure here must never
+  // stop the app from starting.
+  try {
+    await ensureConnectorSchema();
+  } catch (err) {
+    console.error("[mcp] schema setup failed:", err);
+  }
+
   const app = express();
   const server = createServer(app);
 
@@ -57,6 +66,14 @@ async function startServer() {
 
   // Weekly Summary PDF export
   registerWeeklySummaryPdfRoute(app);
+
+  // Claude connector (remote MCP server at /mcp, with its sign-in endpoints).
+  // Wrapped so a problem here can never take the rest of the app down.
+  try {
+    registerMcpConnector(app);
+  } catch (err) {
+    console.error("[mcp] connector failed to start:", err);
+  }
 
   // tRPC API
   app.use(

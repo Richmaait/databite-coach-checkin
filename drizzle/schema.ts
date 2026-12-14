@@ -1,4 +1,4 @@
-import { mysqlTable, int, varchar, text, timestamp, datetime, mysqlEnum, uniqueIndex, json, boolean, tinyint, date } from "drizzle-orm/mysql-core";
+import { mysqlTable, int, varchar, text, timestamp, datetime, mysqlEnum, uniqueIndex, index, json, boolean, tinyint, date, bigint } from "drizzle-orm/mysql-core";
 
 // ─── Users ───────────────────────────────────────────────
 // Managed by auth system. Stores all authenticated users.
@@ -88,6 +88,12 @@ export const clientCheckIns = mysqlTable("client_check_ins", {
 }, (t) => ({
   uqClientWeekDay: uniqueIndex("uq_client_week_day").on(t.coachId, t.clientName, t.dayOfWeek, t.weekStart),
 }));
+
+// NOTE: client_check_ins also has three nullable columns that are NOT declared
+// above on purpose: completedVia, loomUrl and completionNote. They record that a
+// completion came from the Claude connector. They are added at boot by
+// ensureConnectorSchema() in server/db.ts and written with raw SQL in
+// server/rosterService.ts, so the app's own queries never depend on them.
 
 export type ClientCheckIn = typeof clientCheckIns.$inferSelect;
 export type InsertClientCheckIn = typeof clientCheckIns.$inferInsert;
@@ -384,3 +390,52 @@ export const rosterDayOverrides = mysqlTable("roster_day_overrides", {
 }));
 
 export type RosterDayOverride = typeof rosterDayOverrides.$inferSelect;
+
+// ─── Claude connector (MCP) OAuth ────────────────────────
+// Tables behind the Claude connector at /mcp. Created at boot by
+// ensureConnectorSchema() in server/db.ts (this app does not run migrations in
+// production). Codes and tokens are stored as SHA-256 hashes only. All time
+// fields are epoch milliseconds.
+
+/** Claude apps that registered themselves to connect (dynamic client registration). */
+export const mcpOAuthClients = mysqlTable("mcp_oauth_clients", {
+  clientId: varchar("clientId", { length: 64 }).primaryKey(),
+  clientName: varchar("clientName", { length: 256 }),
+  redirectUris: text("redirectUris").notNull(), // JSON array of strings
+  createdAt: bigint("createdAt", { mode: "number" }).notNull(),
+});
+
+/** One-time authorisation codes, swapped for tokens straight after sign-in. */
+export const mcpOAuthCodes = mysqlTable("mcp_oauth_codes", {
+  codeHash: varchar("codeHash", { length: 64 }).primaryKey(),
+  grantId: varchar("grantId", { length: 64 }).notNull(),
+  clientId: varchar("clientId", { length: 64 }).notNull(),
+  userId: int("userId").notNull(),
+  coachId: int("coachId"),
+  redirectUri: varchar("redirectUri", { length: 512 }).notNull(),
+  codeChallenge: varchar("codeChallenge", { length: 128 }).notNull(),
+  scopes: varchar("scopes", { length: 256 }).notNull(),
+  resource: varchar("resource", { length: 512 }).notNull(),
+  expiresAt: bigint("expiresAt", { mode: "number" }).notNull(),
+  usedAt: bigint("usedAt", { mode: "number" }),
+});
+
+/** Access and refresh tokens, each bound to an app user and their coach. */
+export const mcpOAuthTokens = mysqlTable("mcp_oauth_tokens", {
+  id: int("id").autoincrement().primaryKey(),
+  tokenHash: varchar("tokenHash", { length: 64 }).notNull(),
+  tokenType: varchar("tokenType", { length: 16 }).notNull(), // "access" | "refresh"
+  grantId: varchar("grantId", { length: 64 }).notNull(),
+  clientId: varchar("clientId", { length: 64 }).notNull(),
+  userId: int("userId").notNull(),
+  coachId: int("coachId"),
+  scopes: varchar("scopes", { length: 256 }).notNull(),
+  resource: varchar("resource", { length: 512 }).notNull(),
+  expiresAt: bigint("expiresAt", { mode: "number" }).notNull(),
+  revokedAt: bigint("revokedAt", { mode: "number" }),
+  rotatedAt: bigint("rotatedAt", { mode: "number" }),
+  createdAt: bigint("createdAt", { mode: "number" }).notNull(),
+}, (t) => ({
+  uqTokenHash: uniqueIndex("uq_mcp_token_hash").on(t.tokenHash),
+  idxGrant: index("idx_mcp_token_grant").on(t.grantId),
+}));
